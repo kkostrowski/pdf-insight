@@ -1,0 +1,231 @@
+import { describe, expect, it } from 'vitest';
+import { AnalysisSchema, isRealDate, ModelResponseSchema, type ModelResponse } from './schema';
+
+/** Poprawna odpowiedź modelu, od której zaczyna każdy test (potem psujemy jedno pole). */
+function validResponse(): ModelResponse {
+  return {
+    language: 'pl',
+    type: 'umowa',
+    title: 'Umowa serwisowa',
+    date: '2026-09-01',
+    summarySentences: ['Pierwsze zdanie.', 'Drugie zdanie.', 'Trzecie zdanie.'],
+    keyPoints: ['Okres umowy 12 mies.', 'Płatność w 14 dni', 'SLA 99,5%'],
+    entities: { organizations: ['Przykład sp. z o.o.'], people: [] },
+    amounts: [
+      { quote: 'cytat', value: 12500, currency: 'PLN', context: 'wynagrodzenie', sourcePage: 1 },
+    ],
+    dates: [{ quote: 'cytat', date: '2026-10-01', context: 'termin płatności', sourcePage: 2 }],
+    keywords: ['serwis', 'SLA'],
+  };
+}
+
+const sentences = (count: number) => Array.from({ length: count }, (_, i) => `Zdanie ${i + 1}.`);
+
+describe('ModelResponseSchema', () => {
+  it('przyjmuje poprawną odpowiedź', () => {
+    expect(ModelResponseSchema.safeParse(validResponse()).success).toBe(true);
+  });
+
+  it('pilnuje 3–5 zdań podsumowania', () => {
+    for (const [count, ok] of [
+      [2, false],
+      [3, true],
+      [5, true],
+      [6, false],
+    ] as const) {
+      const result = ModelResponseSchema.safeParse({
+        ...validResponse(),
+        summarySentences: sentences(count),
+      });
+      expect(result.success, `${count} zdań`).toBe(ok);
+    }
+  });
+
+  it('pilnuje 3–7 kluczowych punktów', () => {
+    for (const [count, ok] of [
+      [2, false],
+      [3, true],
+      [7, true],
+      [8, false],
+    ] as const) {
+      const result = ModelResponseSchema.safeParse({
+        ...validResponse(),
+        keyPoints: sentences(count),
+      });
+      expect(result.success, `${count} punktów`).toBe(ok);
+    }
+  });
+
+  it('nie liczy zdań po kropkach: skróty nie psują walidacji', () => {
+    const result = ModelResponseSchema.safeParse({
+      ...validResponse(),
+      summarySentences: [
+        'Umowę zawarła Alfa Transport sp. z o.o. w dniu 15.05.2025 r.',
+        'Kwota to 1,5 mln zł.',
+        'Obowiązuje do 2027 r.',
+      ],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('odrzuca puste zdanie w podsumowaniu', () => {
+    const result = ModelResponseSchema.safeParse({
+      ...validResponse(),
+      summarySentences: ['Pierwsze.', '   ', 'Trzecie.'],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('odrzuca brak wymaganego pola', () => {
+    const withoutKeywords: Record<string, unknown> = validResponse();
+    delete withoutKeywords.keywords;
+    expect(ModelResponseSchema.safeParse(withoutKeywords).success).toBe(false);
+  });
+
+  it('odrzuca zły typ wartości', () => {
+    const broken = {
+      ...validResponse(),
+      amounts: [{ quote: 'cytat', value: '12 500', currency: 'PLN', context: 'x', sourcePage: 1 }],
+    };
+    expect(ModelResponseSchema.safeParse(broken).success).toBe(false);
+  });
+
+  it('odrzuca typ dokumentu spoza listy z briefu', () => {
+    expect(ModelResponseSchema.safeParse({ ...validResponse(), type: 'contract' }).success).toBe(
+      false,
+    );
+  });
+
+  it('odrzuca nieistniejącą datę i przyjmuje dzień przestępny', () => {
+    const withDate = (date: string) => ({
+      ...validResponse(),
+      dates: [{ quote: 'cytat', date, context: 'x', sourcePage: 1 }],
+    });
+    expect(ModelResponseSchema.safeParse(withDate('2026-02-31')).success).toBe(false);
+    expect(ModelResponseSchema.safeParse(withDate('15.05.2025')).success).toBe(false);
+    expect(ModelResponseSchema.safeParse(withDate('2028-02-29')).success).toBe(true);
+    expect(ModelResponseSchema.safeParse(withDate('2026-02-29')).success).toBe(false);
+  });
+
+  it('sprawdza prawdziwe kody ISO, a nie tylko liczbę liter', () => {
+    const withCurrency = (currency: string) => ({
+      ...validResponse(),
+      amounts: [{ quote: 'cytat', value: 1, currency, context: 'x', sourcePage: 1 }],
+    });
+    expect(ModelResponseSchema.safeParse(withCurrency('ZŁ')).success).toBe(false);
+    expect(ModelResponseSchema.safeParse(withCurrency('ABC')).success).toBe(false);
+    expect(ModelResponseSchema.safeParse(withCurrency('EUR')).success).toBe(true);
+    expect(ModelResponseSchema.safeParse({ ...validResponse(), language: 'xx' }).success).toBe(
+      false,
+    );
+  });
+
+  it('pozwala na brak informacji: null i puste listy', () => {
+    const result = ModelResponseSchema.safeParse({
+      ...validResponse(),
+      title: null,
+      date: null,
+      amounts: [],
+      dates: [],
+      keywords: [],
+      entities: { organizations: [], people: [] },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('nie wywraca się na dodatkowym polu od modelu', () => {
+    expect(ModelResponseSchema.safeParse({ ...validResponse(), confidence: 0.9 }).success).toBe(
+      true,
+    );
+  });
+});
+
+describe('AnalysisSchema (końcowy eksport)', () => {
+  /** Przykład z briefu jako poprawny JSON (bez komentarzy), z dodanymi polami aplikacji. */
+  const example = {
+    document: {
+      fileName: 'umowa.pdf',
+      pages: 4,
+      language: 'pl',
+      type: 'umowa',
+      title: 'Umowa serwisowa',
+      date: '2026-09-01',
+    },
+    summary: 'Umowa określa zasady świadczenia usług. Trwa 12 miesięcy. Płatność w 14 dni.',
+    keyPoints: ['Okres umowy 12 mies.', 'Płatność w 14 dni', 'SLA 99,5%'],
+    entities: { organizations: ['Przykład sp. z o.o.'], people: [] },
+    amounts: [
+      {
+        quote: 'cytat',
+        value: 12500.0,
+        currency: 'PLN',
+        context: 'wynagrodzenie',
+        sourcePage: 1,
+        sourceType: 'text',
+        verified: true,
+      },
+    ],
+    dates: [
+      {
+        quote: 'cytat',
+        date: '2026-10-01',
+        context: 'termin płatności',
+        sourcePage: 2,
+        sourceType: 'image',
+        verified: false,
+      },
+    ],
+    keywords: ['serwis', 'SLA'],
+    meta: {
+      schemaVersion: '1.0',
+      analyzedAt: '2026-12-21T18:00:00.000Z',
+      model: 'test',
+      durationMs: 1200,
+      mode: 'full',
+      pagesFromImage: [2],
+      pagesCompared: [1, 2, 3, 4],
+      pagesNotCompared: [],
+      pagesUnreadable: [],
+    },
+    findings: [],
+  };
+
+  it('przyjmuje pełny wynik', () => {
+    expect(AnalysisSchema.safeParse(example).success).toBe(true);
+  });
+
+  it('wymaga wszystkich pól z briefu', () => {
+    for (const key of [
+      'document',
+      'summary',
+      'keyPoints',
+      'entities',
+      'amounts',
+      'dates',
+      'keywords',
+    ]) {
+      const broken: Record<string, unknown> = { ...example };
+      delete broken[key];
+      expect(AnalysisSchema.safeParse(broken).success, `bez pola ${key}`).toBe(false);
+    }
+  });
+
+  it('odrzuca stronę numer 0 i pusty tytuł', () => {
+    expect(
+      AnalysisSchema.safeParse({ ...example, document: { ...example.document, pages: 0 } }).success,
+    ).toBe(false);
+    expect(
+      AnalysisSchema.safeParse({ ...example, document: { ...example.document, title: '' } })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe('isRealDate', () => {
+  it('rozpoznaje prawdziwe i fałszywe daty', () => {
+    expect(isRealDate('2025-05-15')).toBe(true);
+    expect(isRealDate('2026-13-01')).toBe(false);
+    expect(isRealDate('2026-04-31')).toBe(false);
+    expect(isRealDate('2025-5-15')).toBe(false);
+  });
+});
