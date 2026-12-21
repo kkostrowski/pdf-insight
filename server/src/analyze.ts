@@ -1,13 +1,13 @@
 import type { z } from 'zod';
 import { CHUNK_CHARS, SINGLE_CALL_CHARS } from '../../shared/limits';
 import {
+  CheckSchema,
   ChecksSchema,
   ChunkDescriptionSchema,
   DescriptionSchema,
   DISCREPANCY_KINDS,
   NumbersSchema,
   OverviewSchema,
-  type Checks,
   type ChunkResponse,
   type ModelResponse,
   type PageText,
@@ -199,14 +199,22 @@ export function mergeChunks(
 
 /**
  * Wybiera rozbieżności z listy par porównanych przez model.
- * Pary ocenione jako zgodne ("same") albo dotyczące różnych rzeczy odpadają.
+ * Odpadają pary niepełne (bez strony albo cytatu), pary ocenione jako zgodne ("same")
+ * i pary dotyczące różnych rzeczy.
  */
-export function toDiscrepancies(checks: Checks): ReportedDiscrepancy[] {
-  return checks.flatMap((item) => {
+export function toDiscrepancies(checks: unknown[]): ReportedDiscrepancy[] {
+  return checks.flatMap((entry) => {
+    const parsed = CheckSchema.safeParse(entry);
+    if (!parsed.success) return [];
+    const item = parsed.data;
     const kind = DISCREPANCY_KINDS.find((known) => known === item.relation);
     // Opis jest obowiązkowy w wyniku. Gdy model go pominął, zostaje nazwa porównywanej rzeczy.
     const description = item.description?.trim() || item.subject?.trim();
-    return kind && description ? [{ kind, description, sources: [item.first, item.second] }] : [];
+    const sources = [
+      { page: item.firstPage, quote: item.firstQuote },
+      { page: item.secondPage, quote: item.secondQuote },
+    ];
+    return kind && description ? [{ kind, description, sources }] : [];
   });
 }
 

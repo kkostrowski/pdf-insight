@@ -176,17 +176,28 @@ describe('mergeChunks', () => {
 });
 
 describe('toDiscrepancies', () => {
-  const first = { page: 1, quote: 'a' };
-  const second = { page: 2, quote: 'b' };
+  const pair = { firstPage: 1, firstQuote: 'a', secondPage: 2, secondQuote: 'b' };
 
-  it('pomija nieznaną ocenę, a przy braku opisu używa nazwy porównywanej rzeczy', () => {
+  it('pomija nieznaną ocenę i niepełną parę, a przy braku opisu używa nazwy porównywanej rzeczy', () => {
     expect(
       toDiscrepancies([
-        { first, second, relation: 'wymyślona ocena', description: 'coś' },
-        { subject: 'liczba osób', first, second, relation: 'amendment', description: ' ' },
-        { first, second, relation: 'conflict' },
+        { ...pair, relation: 'wymyślona ocena', description: 'coś' },
+        { ...pair, subject: 'liczba osób', relation: 'amendment', description: ' ' },
+        { ...pair, relation: 'conflict' },
+        { ...pair, secondQuote: undefined, relation: 'conflict', description: 'bez cytatu' },
+        { ...pair, firstPage: 0, relation: 'conflict', description: 'zła strona' },
+        'to nie jest para',
       ]),
-    ).toEqual([{ kind: 'amendment', description: 'liczba osób', sources: [first, second] }]);
+    ).toEqual([
+      {
+        kind: 'amendment',
+        description: 'liczba osób',
+        sources: [
+          { page: 1, quote: 'a' },
+          { page: 2, quote: 'b' },
+        ],
+      },
+    ]);
   });
 });
 
@@ -231,19 +242,22 @@ describe('analyzePages', () => {
   });
 
   it('z par porównanych przez model zostawia tylko rozbieżności', async () => {
-    const first = { page: 1, quote: 'termin 14 dni' };
-    const second = { page: 2, quote: 'termin 30 dni' };
+    const pair = {
+      firstPage: 1,
+      firstQuote: 'termin 14 dni',
+      secondPage: 2,
+      secondQuote: 'termin 30 dni',
+    };
     const checks = [
       {
+        ...pair,
         subject: 'termin',
-        first,
-        second,
         check: '14 to nie 30',
         relation: 'conflict',
         description: 'Różne terminy.',
       },
-      { subject: 'cena', first, second, check: 'ta sama kwota', relation: 'same', description: '' },
-      { subject: 'dwie opłaty', first, second, relation: 'different_subject' },
+      { ...pair, subject: 'cena', check: 'ta sama kwota', relation: 'same', description: '' },
+      { ...pair, subject: 'dwie opłaty', relation: 'different_subject' },
     ];
     const model = fakeModel({
       description: [text],
@@ -252,7 +266,14 @@ describe('analyzePages', () => {
     });
     const { result } = await analyzePages([pageOf(1, 500)], model.ask);
     expect(result.discrepancies).toEqual([
-      { kind: 'conflict', description: 'Różne terminy.', sources: [first, second] },
+      {
+        kind: 'conflict',
+        description: 'Różne terminy.',
+        sources: [
+          { page: 1, quote: 'termin 14 dni' },
+          { page: 2, quote: 'termin 30 dni' },
+        ],
+      },
     ]);
   });
 

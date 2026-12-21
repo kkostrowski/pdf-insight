@@ -69,7 +69,7 @@ FIELD RULES
 - language: write it first. The ISO 639-1 code of the language in which the main body of the document is written. Every "context" must be written in that language. These instructions are in English and some field values of this app are Polish words; neither decides the language. An attachment in another language does not change it either.
 - quote: write it before the other fields of the item. Copy the words exactly as printed, from one place in the document, at most 12 words. The quote must contain the number itself, with its currency when the currency is printed next to it, or the complete date. In a table row you may leave cells out, but mark every gap with " ... " (for example: "Stage 2 ... 1 500,00"). Never reword and never join words from different places without that mark. Then derive "value" or "date" only from that quote. If you cannot quote it, do not output the item.
 - sourcePage: the page on which the quote is printed.
-- amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. List the amounts that matter for understanding the document, most important first, at most 25. If the same amount is printed several times with the same meaning, list it once.
+- amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. List the amounts that matter for understanding the document, most important first, at most 35. If the same amount is printed several times with the same meaning, list it once.
 - dates: explicit calendar dates only (day, month and year are all printed), at most 30, each with "context" and "sourcePage". Not vague periods ("first quarter of 2027", "by the 5th day of each month"). Order of importance, and what to keep when there are more: first the dates when the document or its amendments are concluded and when obligations, prices or terms start, end or change; then payment and delivery deadlines; then schedule milestones and meetings.
 - Keep contexts distinct: a budget, a rejected option, a penalty cap and a price are different things. Say which one it is.`;
 
@@ -79,14 +79,14 @@ FIELD RULES
  */
 const DISCREPANCY_TASK = `OUTPUT
 Return a single json object and nothing else, with exactly this key:
-{ "checks": [{ "subject": "what both passages are about", "first": { "page": 1, "quote": "exact words" }, "second": { "page": 2, "quote": "exact words" }, "check": "what each passage implies", "relation": "same", "description": "what differs" }] }
+{ "checks": [{ "subject": "what both passages are about", "firstPage": 1, "firstQuote": "exact words", "secondPage": 2, "secondQuote": "exact words", "check": "what each passage implies", "relation": "same", "description": "what differs" }] }
 
 TASK
 Check whether the document agrees with itself. Go through the facts that the document states more than once (an amount, a date, a deadline, a period, a count, a percentage, a name, the order of events), especially where the main text meets tables, attachments, annexes, invoices, summaries written in another language and signature blocks. Also compare a stated count with the number of items actually listed, a rule for a deadline with the date printed elsewhere, and the order of dates with the order of the events they describe. List up to 16 pairs of passages that state the same fact, most suspicious first, and judge each pair. An empty array when the document states nothing twice.
 
 RULES
 - subject: the one fact both passages are about, in a few words. Write it before you judge.
-- first, second: each with its page number and a "quote" copied exactly from that page: one continuous passage of at most 12 words that contains the value in question.
+- firstPage, firstQuote, secondPage, secondQuote: the two passages, each with its page number and a quote copied exactly from that page: one continuous passage of at most 12 words that contains the value in question.
 - check: one short sentence that works it out before you judge: what the first passage implies and what the second implies. Apply a deadline rule to its starting date, compare the numbers digit by digit. When you count listed items, write the items out one by one and then their number.
 - relation, decided only after writing the check:
   "same": both passages say the same thing (also when worded differently, e.g. net and gross of the same price, or a number and the same number in words).

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { hasEnoughContent } from './limits';
 import {
   AnalysisSchema,
+  CheckSchema,
   ChecksSchema,
   isRealDate,
   ModelResponseSchema,
+  NumbersSchema,
   type ModelResponse,
 } from './schema';
 
@@ -147,6 +149,37 @@ describe('ModelResponseSchema', () => {
   });
 });
 
+describe('pozycje z pustym polem w odpowiedzi modelu', () => {
+  it('pomija kwotę i datę z wartością null zamiast odrzucać całą odpowiedź', () => {
+    const answer = validResponse();
+    const parsed = NumbersSchema.safeParse({
+      amounts: [
+        ...answer.amounts,
+        {
+          quote: '30% wynagrodzenia',
+          value: null,
+          currency: 'PLN',
+          context: 'zaliczka',
+          sourcePage: 1,
+        },
+      ],
+      dates: [
+        ...answer.dates,
+        { quote: 'po odbiorze', date: null, context: 'termin', sourcePage: 1 },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.amounts).toHaveLength(1);
+    expect(parsed.data?.dates).toHaveLength(1);
+  });
+
+  it('nadal odrzuca pozycję z błędną, ale niepustą wartością', () => {
+    const answer = validResponse();
+    const broken = { ...answer.amounts[0], currency: 'złotych' };
+    expect(NumbersSchema.safeParse({ amounts: [broken], dates: [] }).success).toBe(false);
+  });
+});
+
 describe('rozbieżności w odpowiedzi modelu', () => {
   const item = {
     kind: 'conflict',
@@ -157,33 +190,35 @@ describe('rozbieżności w odpowiedzi modelu', () => {
     ],
   };
 
-  it('przyjmuje listę porównanych par, także pustą i bez pól pomocniczych', () => {
-    const first = { page: 1, quote: 'termin 14 dni' };
-    const second = { page: 3, quote: 'termin 30 dni' };
-    const full = {
-      subject: 'termin',
-      first,
-      second,
-      check: '14 to nie 30',
+  it('przyjmuje porównaną parę, także bez pól pomocniczych', () => {
+    const pair = {
+      firstPage: 1,
+      firstQuote: 'termin 14 dni',
+      secondPage: 3,
+      secondQuote: 'termin 30 dni',
       relation: 'conflict',
-      description: 'Różne terminy.',
     };
-    expect(ChecksSchema.safeParse({ checks: [full] }).success).toBe(true);
-    expect(ChecksSchema.safeParse({ checks: [{ first, second, relation: 'same' }] }).success).toBe(
-      true,
-    );
-    expect(ChecksSchema.safeParse({ checks: [] }).success).toBe(true);
+    const full = { ...pair, subject: 'termin', check: '14 to nie 30', description: 'Różne.' };
+    expect(CheckSchema.safeParse(full).success).toBe(true);
+    expect(CheckSchema.safeParse({ ...pair, description: null }).success).toBe(true);
   });
 
-  it('odrzuca parę bez numeru strony albo bez oceny', () => {
-    const first = { page: 1, quote: 'a' };
+  it('odrzuca parę bez numeru strony, bez cytatu albo bez oceny', () => {
+    const pair = { firstPage: 1, firstQuote: 'a', secondPage: 2, secondQuote: 'b', relation: 'x' };
     for (const broken of [
-      { first, second: { quote: 'b' }, relation: 'same' },
-      { first, second: { page: 0, quote: 'b' }, relation: 'same' },
-      { first, second: first },
+      { ...pair, secondPage: undefined },
+      { ...pair, secondPage: 0 },
+      { ...pair, secondQuote: undefined },
+      { ...pair, relation: undefined },
     ]) {
-      expect(ChecksSchema.safeParse({ checks: [broken] }).success).toBe(false);
+      expect(CheckSchema.safeParse(broken).success).toBe(false);
     }
+  });
+
+  it('odpowiedź z niepełną parą nadal jest listą: niepełne pary odsiewa kod', () => {
+    expect(ChecksSchema.safeParse({ checks: [{ firstPage: 1 }, 'tekst'] }).success).toBe(true);
+    expect(ChecksSchema.safeParse({ checks: [] }).success).toBe(true);
+    expect(ChecksSchema.safeParse({ checks: 'źle' }).success).toBe(false);
   });
 
   it('w pełnym wyniku modelu odrzuca nieznany rodzaj rozbieżności i pusty opis', () => {

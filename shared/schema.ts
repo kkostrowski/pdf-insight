@@ -111,13 +111,32 @@ export const DescriptionSchema = z.object({
 });
 
 /**
+ * Lista pozycji, z której przed sprawdzeniem wypadają pozycje z pustym polem (null).
+ * Model wpisuje null, gdy sam widzi, że w cytacie nie ma liczby (np. "30% wynagrodzenia").
+ * Taka pozycja nic nie wnosi, a bez tego odsiania cała odpowiedź byłaby odrzucana
+ * i pytanie trzeba by powtarzać, co podwaja czas analizy.
+ */
+function listWithoutEmpty<T extends z.ZodType>(item: T) {
+  return z.preprocess(
+    (list) =>
+      Array.isArray(list)
+        ? list.filter(
+            (entry: unknown) =>
+              typeof entry !== 'object' || entry === null || !Object.values(entry).includes(null),
+          )
+        : list,
+    z.array(item),
+  );
+}
+
+/**
  * Odpowiedź na drugie pytanie: kwoty i daty.
  * "quote" to dosłowny fragment dokumentu, z którego model wziął wartość.
  */
 export const NumbersSchema = z.object({
   // Język dokumentu, który model ma ustalić, zanim zacznie pisać opisy kwot i dat.
   language: language.optional(),
-  amounts: z.array(
+  amounts: listWithoutEmpty(
     z.object({
       quote: z.string(),
       value: z.number(),
@@ -126,34 +145,38 @@ export const NumbersSchema = z.object({
       sourcePage: pageNumber,
     }),
   ),
-  dates: z.array(
+  dates: listWithoutEmpty(
     z.object({ quote: z.string(), date: isoDate, context: text, sourcePage: pageNumber }),
   ),
   aiInstructionPages: z.array(pageNumber).optional(),
 });
 
-/** Miejsce w dokumencie wskazane przez model: numer strony i dosłowny cytat. */
-const passage = z.object({ page: pageNumber, quote: z.string() });
+/**
+ * Jedna para fragmentów porównana przez model w trzecim pytaniu (o rozbieżności).
+ * Model najpierw zapisuje krótkie sprawdzenie ("check"), a dopiero potem ocenę ("relation").
+ * Dzięki temu ma gdzie policzyć termin albo elementy listy bez osobnego, wolnego trybu
+ * namysłu. Większość par dostaje ocenę "same" (zgodne); rozbieżnością jest tylko para
+ * z oceną z listy DISCREPANCY_KINDS.
+ * Pola są płaskie (bez obiektów w obiektach): przy zagnieżdżonych model co jakiś czas
+ * dopisywał zbędną klamrę i cała odpowiedź przestawała być poprawnym JSON-em.
+ */
+export const CheckSchema = z.object({
+  subject: z.string().nullish(),
+  firstPage: pageNumber,
+  firstQuote: z.string(),
+  secondPage: pageNumber,
+  secondQuote: z.string(),
+  check: z.string().nullish(),
+  relation: z.string(),
+  description: z.string().nullish(),
+});
 
 /**
- * Odpowiedź na trzecie pytanie: porównanie miejsc, w których dokument mówi o tym samym.
- * Model wypisuje pary fragmentów i przy każdej najpierw zapisuje krótkie sprawdzenie
- * ("check"), a dopiero potem ocenę ("relation"). Dzięki temu ma gdzie policzyć termin
- * albo elementy listy bez osobnego, wolnego trybu namysłu. Większość par dostaje ocenę
- * "same" (zgodne); rozbieżnością jest tylko para z oceną z listy DISCREPANCY_KINDS.
+ * Odpowiedź na trzecie pytanie: lista porównanych par.
+ * Pary sprawdzamy pojedynczo (CheckSchema) i niepełną pomijamy, zamiast odrzucać całą
+ * odpowiedź: jedna para bez cytatu nie jest powodem, żeby pytać model drugi raz.
  */
-export const ChecksSchema = z.object({
-  checks: z.array(
-    z.object({
-      subject: z.string().optional(),
-      first: passage,
-      second: passage,
-      check: z.string().optional(),
-      relation: z.string(),
-      description: z.string().optional(),
-    }),
-  ),
-});
+export const ChecksSchema = z.object({ checks: z.array(z.unknown()) });
 
 /** Pełny wynik modelu: odpowiedzi na wszystkie pytania złożone w jeden obiekt. */
 export const ModelResponseSchema = z.object({
@@ -332,7 +355,6 @@ export type Finding = z.infer<typeof FindingSchema>;
 export type Discrepancy = Analysis['discrepancies'][number];
 /** Rozbieżność w postaci podanej przez model, przed sprawdzeniem cytatów. */
 export type ReportedDiscrepancy = z.infer<typeof discrepancy>;
-export type Checks = z.infer<typeof ChecksSchema>['checks'];
 export type PageSource = z.infer<typeof PageSourceSchema>;
 export type PageText = z.infer<typeof AnalyzeRequestSchema>['pages'][number];
 export type OcrBlock = z.infer<typeof OcrBlockSchema>;
