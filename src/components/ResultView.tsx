@@ -1,0 +1,229 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Analysis } from '../../shared/schema';
+import { downloadJson, formatAmount, formatDate, formatSource, toJsonText } from '../lib/format';
+
+interface Props {
+  analysis: Analysis;
+  onReset: () => void;
+}
+
+/** Znacznik przy wartości, której kod nie odnalazł na wskazanej stronie dokumentu. */
+function Unverified() {
+  return <span className="badge warn">Niepotwierdzone</span>;
+}
+
+/**
+ * Widok wyniku (F-05): dane dokumentu, ostrzeżenia, podsumowanie, tabele, podgląd JSON
+ * i pobranie pliku. Wszystko jest wypisywane jako zwykły tekst. React sam zabezpiecza
+ * znaki specjalne, więc treść z PDF nie może wstrzyknąć kodu HTML na stronę.
+ */
+export function ResultView({ analysis, onReset }: Props) {
+  const { document: doc, findings } = analysis;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [copied, setCopied] = useState(false);
+  const json = toJsonText(analysis);
+  const warnings = findings.filter((finding) => finding.severity === 'warning');
+  const notes = findings.filter((finding) => finding.severity === 'info');
+
+  // Po pokazaniu wyniku przenosimy fokus na nagłówek: użytkownik klawiatury
+  // i czytnika ekranu od razu wie, że analiza się zakończyła.
+  useEffect(() => {
+    heading.current?.focus();
+  }, [analysis]);
+
+  /** Kopiuje JSON do schowka i na chwilę pokazuje potwierdzenie. */
+  async function copyJson() {
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <article className="result">
+      <section className="card" aria-labelledby="result-title">
+        <p className="muted small file-name">{doc.fileName}</p>
+        <h1 id="result-title" ref={heading} tabIndex={-1}>
+          {doc.title ?? 'Dokument bez tytułu'}
+        </h1>
+        <dl className="facts">
+          <div>
+            <dt>Typ</dt>
+            <dd>{doc.type}</dd>
+          </div>
+          <div>
+            <dt>Data dokumentu</dt>
+            <dd>{doc.date ? formatDate(doc.date) : 'brak w dokumencie'}</dd>
+          </div>
+          <div>
+            <dt>Strony</dt>
+            <dd>{doc.pages}</dd>
+          </div>
+          <div>
+            <dt>Język</dt>
+            <dd>{doc.language}</dd>
+          </div>
+        </dl>
+        <div className="actions">
+          <button type="button" className="button primary" onClick={() => downloadJson(analysis)}>
+            Pobierz JSON
+          </button>
+          <button type="button" className="button ghost" onClick={onReset}>
+            Nowa analiza
+          </button>
+        </div>
+      </section>
+
+      {warnings.length > 0 && (
+        <section className="card" aria-labelledby="warnings-title">
+          <h2 id="warnings-title">Ostrzeżenia</h2>
+          <ul className="findings">
+            {warnings.map((finding) => (
+              <li key={finding.type + finding.description} className="finding warn">
+                <strong>Uwaga: {finding.title}.</strong> {finding.description}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="card" aria-labelledby="summary-title">
+        <h2 id="summary-title">Podsumowanie</h2>
+        <p>{analysis.summary}</p>
+        <h3>Kluczowe punkty</h3>
+        <ul>
+          {analysis.keyPoints.map((point) => (
+            <li key={point}>{point}</li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="card" aria-labelledby="amounts-title">
+        <h2 id="amounts-title">Kwoty</h2>
+        {analysis.amounts.length === 0 ? (
+          <p className="muted">W dokumencie nie znaleziono kwot.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Kwota</th>
+                  <th scope="col">Czego dotyczy</th>
+                  <th scope="col">Źródło</th>
+                </tr>
+              </thead>
+              <tbody>
+                {analysis.amounts.map((amount, index) => (
+                  <tr key={`${amount.value}-${amount.currency}-${index}`}>
+                    <td className="nowrap">
+                      {formatAmount(amount.value, amount.currency)}
+                      {!amount.verified && <Unverified />}
+                    </td>
+                    <td>
+                      {amount.context}
+                      {amount.quote && <span className="quote">„{amount.quote}”</span>}
+                    </td>
+                    <td className="nowrap muted">
+                      {formatSource(amount.sourcePage, amount.sourceType)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="dates-title">
+        <h2 id="dates-title">Daty</h2>
+        {analysis.dates.length === 0 ? (
+          <p className="muted">W dokumencie nie znaleziono dat.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Data</th>
+                  <th scope="col">Czego dotyczy</th>
+                  <th scope="col">Źródło</th>
+                </tr>
+              </thead>
+              <tbody>
+                {analysis.dates.map((date, index) => (
+                  <tr key={`${date.date}-${index}`}>
+                    <td className="nowrap">
+                      {formatDate(date.date)}
+                      {!date.verified && <Unverified />}
+                    </td>
+                    <td>
+                      {date.context}
+                      {date.quote && <span className="quote">„{date.quote}”</span>}
+                    </td>
+                    <td className="nowrap muted">
+                      {formatSource(date.sourcePage, date.sourceType)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card" aria-labelledby="entities-title">
+        <h2 id="entities-title">Podmioty i słowa kluczowe</h2>
+        <h3>Organizacje</h3>
+        <TagList items={analysis.entities.organizations} empty="Brak organizacji w dokumencie." />
+        <h3>Osoby</h3>
+        <TagList items={analysis.entities.people} empty="Brak osób w dokumencie." />
+        <h3>Słowa kluczowe</h3>
+        <TagList items={analysis.keywords} empty="Brak słów kluczowych." />
+      </section>
+
+      {notes.length > 0 && (
+        <section className="card" aria-labelledby="notes-title">
+          <h2 id="notes-title">Informacje o analizie</h2>
+          <ul className="findings">
+            {notes.map((finding) => (
+              <li key={finding.type + finding.description} className="finding">
+                <strong>{finding.title}.</strong> {finding.description}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="card" aria-labelledby="json-title">
+        <div className="section-head">
+          <h2 id="json-title">Podgląd JSON</h2>
+          <button type="button" className="button ghost" onClick={() => void copyJson()}>
+            {copied ? 'Skopiowano' : 'Kopiuj'}
+          </button>
+        </div>
+        {/* tabIndex pozwala przewijać podgląd strzałkami na klawiaturze */}
+        <pre className="json" tabIndex={0} aria-label="Wynik analizy w formacie JSON">
+          {json}
+        </pre>
+        <p className="muted small">
+          Model: {analysis.meta.model} · czas analizy:{' '}
+          {(analysis.meta.durationMs / 1000).toFixed(1).replace('.', ',')} s
+        </p>
+      </section>
+    </article>
+  );
+}
+
+/** Lista krótkich etykiet (osoby, organizacje, słowa kluczowe) albo tekst, gdy jest pusta. */
+function TagList({ items, empty }: { items: string[]; empty: string }) {
+  if (items.length === 0) return <p className="muted">{empty}</p>;
+  return (
+    <ul className="tags">
+      {items.map((item) => (
+        <li key={item}>{item}</li>
+      ))}
+    </ul>
+  );
+}

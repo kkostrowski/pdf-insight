@@ -1,0 +1,478 @@
+/* Wygląd aplikacji. Kolory mają kontrast co najmniej 4,5:1 (czytelność, wymóg briefu). */
+:root {
+  --bg: #f4f6fa;
+  --card: #ffffff;
+  --text: #12233f;
+  --muted: #4a5a75;
+  --border: #d5dce8;
+  --accent: #1746a2;
+  --accent-dark: #0f3278;
+  --warn-bg: #fff6dd;
+  --warn-border: #b7791f;
+  --error-border: #b42318;
+  --radius: 12px;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar,
+.content,
+.footer {
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-top: 16px;
+  padding-bottom: 8px;
+}
+
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 32px;
+}
+
+.footer {
+  padding-top: 16px;
+  padding-bottom: 24px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.brand {
+  background: none;
+  border: 0;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text);
+  cursor: pointer;
+}
+
+h1 {
+  font-size: clamp(1.4rem, 4.5vw, 2rem);
+  line-height: 1.2;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+h2 {
+  font-size: 1.2rem;
+  margin: 0 0 8px;
+}
+
+h3 {
+  font-size: 1rem;
+  margin: 16px 0 6px;
+}
+
+p {
+  margin: 0 0 8px;
+}
+
+.intro {
+  padding-top: 16px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 20px;
+}
+
+.card.error {
+  border-color: var(--error-border);
+  border-left-width: 6px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.875rem;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.file-name {
+  overflow-wrap: anywhere;
+}
+
+/* ── Przyciski ───────────────────────────────────────────────────────────── */
+.button {
+  font: inherit;
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 10px 18px;
+  min-height: 44px; /* wygodny cel dotyku na telefonie */
+  cursor: pointer;
+  border: 2px solid var(--accent);
+}
+
+.button.primary {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.button.primary:hover {
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
+}
+
+.button.ghost {
+  background: transparent;
+  color: var(--accent);
+}
+
+.button.ghost:hover {
+  background: #e8eefb;
+}
+
+/* Wyraźny fokus dla obsługi klawiaturą */
+:focus-visible {
+  outline: 3px solid #d97706;
+  outline-offset: 2px;
+}
+
+h1:focus {
+  outline: none;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.section-head h2 {
+  margin: 0;
+}
+
+/* ── Wgrywanie ───────────────────────────────────────────────────────────── */
+.dropzone {
+  background: var(--card);
+  border: 2px dashed #7d8da8;
+  border-radius: var(--radius);
+  padding: 36px 16px;
+  text-align: center;
+}
+
+.dropzone.is-dragging {
+  border-color: var(--accent);
+  background: #e8eefb;
+}
+
+.dropzone h2 {
+  font-size: 1.3rem;
+}
+
+.notice {
+  margin-top: 12px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  font-size: 0.9375rem;
+}
+
+/* ── Postęp ──────────────────────────────────────────────────────────────── */
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+}
+
+.step-mark {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.step.is-active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.step.is-active .step-mark {
+  border-color: var(--accent);
+  border-top-color: transparent;
+  animation: spin 0.9s linear infinite;
+  color: transparent;
+}
+
+.step.is-done .step-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Użytkownik, który wyłączył animacje w systemie, nie zobaczy kręcącego się znacznika */
+@media (prefers-reduced-motion: reduce) {
+  .step.is-active .step-mark {
+    animation: none;
+    border-top-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+/* ── Wynik ───────────────────────────────────────────────────────────────── */
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 16px 0 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.findings {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.finding {
+  border: 1px solid var(--border);
+  border-left: 6px solid var(--muted);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.finding.warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
+.badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.badge.warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: #6b4406;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+th,
+td {
+  text-align: left;
+  vertical-align: top;
+  padding: 8px 10px 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+th {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.tags {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tags li {
+  background: #e8eefb;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.9375rem;
+}
+
+.json {
+  background: #0f1b33;
+  color: #e6edf7;
+  border-radius: 8px;
+  padding: 14px;
+  margin: 0 0 8px;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+/* ── Historia ────────────────────────────────────────────────────────────── */
+.history {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.history-item:hover {
+  border-color: var(--accent);
+}
+
+/* Element ukryty wzrokowo, ale dostępny dla czytników ekranu */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ── Wąskie ekrany (od 360 px) ───────────────────────────────────────────── */
+@media (max-width: 520px) {
+  .card {
+    padding: 16px;
+  }
+
+  /* Tabela zamienia się w listę kart: każda komórka w osobnym wierszu */
+  table,
+  tbody,
+  tr,
+  td {
+    display: block;
+  }
+
+  thead {
+    display: none;
+  }
+
+  tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  td {
+    border: 0;
+    padding: 2px 0;
+    white-space: normal;
+  }
+
+  td:first-child {
+    font-weight: 700;
+  }
+}
+
+/* Dosłowny cytat z dokumentu pod opisem kwoty lub daty. */
+.quote {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  font-style: italic;
+}
