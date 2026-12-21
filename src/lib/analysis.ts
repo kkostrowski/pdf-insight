@@ -34,6 +34,14 @@ function pagesLabel(pages: number[]): string {
   return `${pages.length === 1 ? 'strona' : 'strony'} ${pageList(pages)}`;
 }
 
+/**
+ * Czy liczba stoi w cytacie wyłącznie jako procent ("30% wynagrodzenia"), a nie jako kwota.
+ * Model czasem wpisuje taki procent na listę kwot; to nie są pieniądze, więc go pomijamy.
+ */
+function onlyAsPercent(quote: string, value: number): boolean {
+  return hasNumber(quote, value) && !hasNumber(quote.replace(/\d[\d.,]*\s?%/g, ' '), value);
+}
+
 /** Najwięcej tyle rozbieżności pokazujemy. Dłuższa lista przestaje być czytelna. */
 const MAX_DISCREPANCIES = 8;
 
@@ -95,6 +103,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
   //  - wartości nie ma nigdzie w dokumencie: model ją wyliczył albo zmyślił, więc ją pomijamy.
   const amounts = response.amounts
     .filter((amount) => hasNumber(fullText, amount.value))
+    .filter((amount) => !onlyAsPercent(amount.quote, amount.value))
     .map((amount) => {
       const found = locate(amount.quote, amount.sourcePage);
       const verified =
@@ -270,7 +279,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
       type: 'omitted_values',
       severity: 'info',
       title: 'Pominięto wartości spoza dokumentu',
-      description: `Model podał kwoty lub daty, których nie ma w treści dokumentu (np. wyliczone samodzielnie): ${omitted}. Nie zostały uwzględnione w wyniku.`,
+      description: `Model podał kwoty lub daty, których nie ma w treści dokumentu (np. wyliczone samodzielnie) albo które nie są kwotą (np. procent): ${omitted}. Nie zostały uwzględnione w wyniku.`,
       pages: [],
     });
   }
