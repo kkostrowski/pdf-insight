@@ -3,6 +3,7 @@ import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-d
 // Ręcznie wpisana ścieżka przestałaby działać na GitHub Pages (pułapka z briefu).
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { AppError, type NativePage, type NativePiece } from './types';
+import { isBlank } from './visibility';
 
 // pdf.js czyta PDF w osobnym wątku (workerze), żeby strona się nie zawieszała.
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -27,8 +28,9 @@ export async function openPdf(file: File): Promise<PDFDocumentProxy> {
 
 /**
  * Czyta tekst jednej strony wprost z pliku (F-02).
- * Dla każdego kawałka tekstu zapamiętuje jego środek w skali 0–1000 od lewego górnego rogu,
- * żeby dało się go potem dopasować do bloków z OCR.
+ * Dla każdego kawałka tekstu zapamiętuje jego środek i prostokąt w skali 0–1000 od lewego
+ * górnego rogu: środek służy do dopasowania do bloków z OCR, prostokąt do sprawdzenia,
+ * czy w tym miejscu widać druk.
  */
 export async function readNativePage(
   pdf: PDFDocumentProxy,
@@ -47,23 +49,41 @@ export async function readNativePage(
       item.transform[4] + item.width / 2,
       item.transform[5] + item.height / 2,
     );
+    // Cztery rogi kawałka. Tekst bywa obrócony, więc liczymy je z kierunku wiersza
+    // (ux, uy), a prostokąt to najmniejszy obszar, który obejmuje wszystkie rogi.
+    const [a, b, , , left, base] = item.transform as number[];
+    const length = Math.hypot(a, b) || 1;
+    const [ux, uy] = [a / length, b / length];
+    const corners = [
+      [left, base],
+      [left + item.width * ux, base + item.width * uy],
+      [left - item.height * uy, base + item.height * ux],
+      [left + item.width * ux - item.height * uy, base + item.width * uy + item.height * ux],
+    ].map(([px, py]) => viewport.convertToViewportPoint(px, py));
+    const xs = corners.map((corner) => (corner[0] / viewport.width) * 1000);
+    const ys = corners.map((corner) => (corner[1] / viewport.height) * 1000);
     pieces.push({
       str: item.str,
       x: (x / viewport.width) * 1000,
       y: (y / viewport.height) * 1000,
       eol: item.hasEOL,
+      box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
     });
   }
   return { page: pageNumber, pieces };
 }
 
 /**
- * Rysuje stronę tak, jak widzi ją człowiek, i zwraca obraz JPEG zakodowany w base64.
- * Ten obraz idzie do OCR. Tekst ukryty w pliku (np. biały na białym) na obrazie nie istnieje,
- * więc OCR go nie odczyta, i właśnie po tym go rozpoznajemy.
+ * Rysuje stronę tak, jak widzi ją człowiek. Zwraca dwie rzeczy:
+ *  - obraz JPEG zakodowany w base64, który idzie do OCR,
+ *  - tekst strony z oznaczonymi kawałkami niewidocznymi: tam, gdzie plik ma tekst,
+ *    a narysowana strona jest pusta (np. biały tekst na białym tle).
  */
-export async function renderPageJpeg(pdf: PDFDocumentProxy, pageNumber: number): Promise<string> {
-  const page = await pdf.getPage(pageNumber);
+export async function renderPage(
+  pdf: PDFDocumentProxy,
+  native: NativePage,
+): Promise<{ image: string; native: NativePage }> {
+  const page = await pdf.getPage(native.page);
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: Math.min(2, RENDER_WIDTH / base.width) });
 
@@ -74,9 +94,16 @@ export async function renderPageJpeg(pdf: PDFDocumentProxy, pageNumber: number):
   if (!context) throw new AppError('Przeglądarka nie pozwoliła narysować strony dokumentu.');
 
   await page.render({ canvas, canvasContext: context, viewport }).promise;
+  const raster = context.getImageData(0, 0, canvas.width, canvas.height);
+  // Sprawdzamy tylko kawałki z literą lub cyfrą: sam przecinek czy kreska mają za mało druku.
+  const pieces = native.pieces.map((piece) =>
+    piece.box && /[\p{L}\p{N}]/u.test(piece.str) && isBlank(raster, piece.box)
+      ? { ...piece, invisible: true }
+      : piece,
+  );
   const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
   // Zwalniamy pamięć płótna od razu: duży PDF to wiele dużych obrazów.
   canvas.width = 0;
   canvas.height = 0;
-  return dataUrl.slice(dataUrl.indexOf(',') + 1);
+  return { image: dataUrl.slice(dataUrl.indexOf(',') + 1), native: { ...native, pieces } };
 }

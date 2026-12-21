@@ -5,7 +5,14 @@ import {
   type ModelResponse,
 } from '../../shared/schema';
 import { AppError, type MergedPage } from './types';
-import { dateCandidates, hasNumber, numberCandidates } from './verify';
+import {
+  currencyAgrees,
+  dateCandidates,
+  findQuote,
+  hasNumber,
+  numberCandidates,
+  usesMonthFirstDates,
+} from './verify';
 
 interface BuildInput {
   fileName: string;
@@ -27,6 +34,20 @@ function pagesLabel(pages: number[]): string {
   return `${pages.length === 1 ? 'strona' : 'strony'} ${pageList(pages)}`;
 }
 
+/** Najwięcej tyle rozbieżności pokazujemy. Dłuższa lista przestaje być czytelna. */
+const MAX_DISCREPANCIES = 8;
+
+/**
+ * Wersje cytatu, których szukamy w dokumencie: cały, a potem bez pierwszego albo bez
+ * ostatniego słowa. Model czasem zmienia skrajne słowo (np. odmienia je inaczej niż
+ * w dokumencie), choć reszta jest dosłowna. Pokazujemy wtedy tylko tę dosłowną resztę.
+ */
+function quoteVariants(quote: string): string[] {
+  const words = quote.trim().split(/\s+/);
+  if (words.length < 4) return [quote];
+  return [quote, words.slice(1).join(' '), words.slice(0, -1).join(' ')];
+}
+
 /**
  * Składa końcowy wynik (schemat z briefu) z odpowiedzi modelu i wiedzy aplikacji.
  *
@@ -38,33 +59,119 @@ export function buildAnalysis(input: BuildInput): Analysis {
   const { pages, response } = input;
   const byPage = new Map(pages.map((page) => [page.page, page]));
   const fullText = pages.map((page) => page.text).join('\n');
+  const monthFirst = usesMonthFirstDates(fullText);
+  const allDates = dateCandidates(fullText, monthFirst);
+
+  /**
+   * Szuka miejsca, w którym cytat naprawdę stoi w dokumencie. Najpierw strona podana przez
+   * model. Gdy tam go nie ma, a w całym dokumencie stoi dokładnie na jednej stronie, bierzemy
+   * tę (model pomylił numer). Gdy nie ma go nigdzie albo jest w kilku miejscach: null.
+   * Zwraca stronę i tę wersję cytatu, która faktycznie stoi w tekście (patrz quoteVariants).
+   */
+  const locate = (quote: string, cited: number): { page: MergedPage; quote: string } | null => {
+    for (const variant of quoteVariants(quote)) {
+      const citedPage = byPage.get(cited);
+      if (citedPage && findQuote(citedPage.text, variant) !== null) {
+        return { page: citedPage, quote: variant };
+      }
+      const holders = pages.filter((page) => findQuote(page.text, variant) !== null);
+      if (holders.length === 1) return { page: holders[0], quote: variant };
+    }
+    return null;
+  };
+
+  /** Przepuszcza każdy klucz tylko raz: tak odsiewamy dokładne powtórzenia na listach. */
+  const seenKeys = new Set<string>();
+  const firstTime = (key: string): boolean => {
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    return true;
+  };
 
   // Kontrola kwot i dat z treścią dokumentu. Trzy możliwe wyniki:
-  //  - wartość jest na stronie wskazanej przez model: potwierdzona (verified: true),
-  //  - jest w dokumencie, ale na innej stronie: zostaje z oznaczeniem "niepotwierdzona",
-  //  - nie ma jej nigdzie w dokumencie: model ją wyliczył albo zmyślił, więc ją pomijamy.
-  const allDates = dateCandidates(fullText);
+  //  - cytat stoi na stronie i zawiera tę wartość (kwota: także walutę): potwierdzona,
+  //  - wartość jest w dokumencie, ale cytat jej nie dowodzi: zostaje jako "niepotwierdzona",
+  //    a nieodnaleziony cytat znika (parafrazy nie pokazujemy jako dosłownego cytatu),
+  //  - wartości nie ma nigdzie w dokumencie: model ją wyliczył albo zmyślił, więc ją pomijamy.
   const amounts = response.amounts
     .filter((amount) => hasNumber(fullText, amount.value))
     .map((amount) => {
-      const page = byPage.get(amount.sourcePage);
+      const found = locate(amount.quote, amount.sourcePage);
+      const verified =
+        found !== null &&
+        hasNumber(found.quote, amount.value) &&
+        currencyAgrees(amount.currency, [
+          found.quote,
+          findQuote(found.page.text, found.quote) ?? '',
+          found.page.text,
+          fullText,
+        ]);
+      // Strona do pokazania: ta z cytatem, potem podana przez model, na końcu pierwsza z tą liczbą.
+      const shown =
+        found?.page ??
+        byPage.get(amount.sourcePage) ??
+        pages.find((candidate) => hasNumber(candidate.text, amount.value)) ??
+        pages[0];
       return {
         ...amount,
-        sourceType: page?.source ?? 'text',
-        verified: page ? hasNumber(page.text, amount.value) : false,
+        quote: found?.quote ?? '',
+        sourcePage: shown.page,
+        sourceType: shown.source,
+        verified,
       };
-    });
+    })
+    .filter((amount) =>
+      firstTime(
+        `${amount.value}|${amount.currency}|${amount.sourcePage}|${amount.quote || amount.context}`,
+      ),
+    );
   const dates = response.dates
-    .filter((date) => allDates.has(date.date))
-    .map((date) => {
-      const page = byPage.get(date.sourcePage);
+    .map((date) => ({ date, found: locate(date.quote, date.sourcePage) }))
+    // Zostaje data wypisana w dokumencie. Wyjątek dla zapisów, których kod nie umie przeczytać
+    // (np. miesiąc w innym języku): wystarczy odnaleziony cytat z rokiem tej daty, o ile kod
+    // nie widzi w nim żadnej innej daty. Cytat z inną datą oznacza, że model swoją wyliczył.
+    .filter(
+      ({ date, found }) =>
+        allDates.has(date.date) ||
+        (found !== null &&
+          found.quote.includes(date.date.slice(0, 4)) &&
+          dateCandidates(found.quote, monthFirst).size === 0),
+    )
+    .map(({ date, found }) => {
+      const shown =
+        found?.page ??
+        byPage.get(date.sourcePage) ??
+        pages.find((candidate) => dateCandidates(candidate.text, monthFirst).has(date.date)) ??
+        pages[0];
       return {
         ...date,
-        sourceType: page?.source ?? 'text',
-        verified: page ? dateCandidates(page.text).has(date.date) : false,
+        quote: found?.quote ?? '',
+        sourcePage: shown.page,
+        sourceType: shown.source,
+        verified: found !== null && dateCandidates(found.quote, monthFirst).has(date.date),
       };
-    });
+    })
+    .filter((date) => firstTime(`${date.date}|${date.sourcePage}|${date.quote || date.context}`));
   const omitted = response.amounts.length - amounts.length + (response.dates.length - dates.length);
+
+  // Rozbieżności w treści: zostaje tylko taka, której co najmniej dwa cytaty stoją
+  // w dokumencie, w dwóch różnych miejscach. Resztę pomijamy i liczymy.
+  const reported = response.discrepancies ?? [];
+  const confirmed = reported
+    .map((item) => ({
+      ...item,
+      sources: item.sources
+        .flatMap((source) => {
+          const found = locate(source.quote, source.page);
+          return found ? [{ page: found.page.page, quote: found.quote }] : [];
+        })
+        .filter(
+          (source, index, all) =>
+            all.findIndex((o) => o.page === source.page && o.quote === source.quote) === index,
+        ),
+    }))
+    .filter((item) => item.sources.length >= 2);
+  const discrepancies = confirmed.slice(0, MAX_DISCREPANCIES);
 
   // Liczby w podsumowaniu i punktach też muszą pochodzić z dokumentu.
   // Sprawdzamy tylko liczby "znaczące" (od 1000 w górę albo z ułamkiem); małe liczby
@@ -76,8 +183,18 @@ export function buildAnalysis(input: BuildInput): Analysis {
 
   const hiddenPages = pages.filter((page) => page.hiddenLines > 0).map((page) => page.page);
   const imagePages = pages.filter((page) => page.source !== 'text' && page.text).map((p) => p.page);
-  const unreadable = pages.filter((page) => !page.text).map((page) => page.page);
-  const notCompared = pages.filter((page) => !page.compared && page.text).map((page) => page.page);
+  const compared = pages.filter((page) => page.check === 'compared').map((page) => page.page);
+  // Strona bez żadnego tekstu jest "nieodczytana" tylko wtedy, gdy nie obejrzał jej OCR.
+  // Gdy OCR patrzył i nic nie znalazł, strona jest po prostu pusta.
+  const unreadable = pages
+    .filter((page) => !page.text && page.check !== 'compared')
+    .map((page) => page.page);
+  const ocrFailed = pages
+    .filter((page) => page.check === 'failed' && page.text)
+    .map((page) => page.page);
+  const notCompared = pages
+    .filter((page) => page.check === 'skipped' && page.text)
+    .map((page) => page.page);
   const diffPages = pages.filter((page) => page.numberDiff);
   const unverified = [...amounts, ...dates].filter((item) => !item.verified).length;
 
@@ -107,8 +224,27 @@ export function buildAnalysis(input: BuildInput): Analysis {
       type: 'unreadable_pages',
       severity: 'warning',
       title: 'Części dokumentu nie udało się odczytać',
-      description: `Nie odczytano: ${pagesLabel(unreadable)}. Wynik nie obejmuje tych stron.`,
+      description: `Nie odczytano: ${pagesLabel(unreadable)}. Wynik nie obejmuje tych stron. Uruchom analizę ponownie: odczyt obrazu strony czasem udaje się za drugim razem.`,
       pages: unreadable,
+    });
+  }
+  if (ocrFailed.length > 0) {
+    findings.push({
+      type: 'ocr_failed',
+      severity: 'warning',
+      title: 'Nie udało się porównać stron z obrazem',
+      description: `Usługa odczytu obrazu nie odpowiedziała: ${pagesLabel(ocrFailed)}. Użyto samego tekstu zapisanego w pliku, więc treść widoczna tylko na obrazie (skan, pieczęć, zdjęcie) mogła zostać pominięta, a kontrola tekstu niewidocznego jest niepełna. Uruchom analizę ponownie.`,
+      pages: ocrFailed,
+    });
+  }
+  if (response.date !== null && !allDates.has(response.date)) {
+    findings.push({
+      type: 'unverified_document_date',
+      severity: 'warning',
+      title: 'Niepotwierdzona data dokumentu',
+      description:
+        'Daty dokumentu podanej przez model nie udało się odnaleźć w treści w zapisie, który aplikacja umie odczytać. Sprawdź ją w dokumencie.',
+      pages: [],
     });
   }
   for (const page of diffPages) {
@@ -125,7 +261,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
       type: 'unverified_values',
       severity: 'warning',
       title: 'Niepotwierdzone wartości',
-      description: `Liczba kwot i dat, których nie udało się odnaleźć na wskazanej stronie: ${unverified}. Są oznaczone w tabelach.`,
+      description: `Liczba kwot i dat, których nie udało się potwierdzić cytatem z dokumentu (nie zgadza się strona, liczba albo waluta): ${unverified}. Są oznaczone w tabelach.`,
       pages: [],
     });
   }
@@ -135,6 +271,34 @@ export function buildAnalysis(input: BuildInput): Analysis {
       severity: 'info',
       title: 'Pominięto wartości spoza dokumentu',
       description: `Model podał kwoty lub daty, których nie ma w treści dokumentu (np. wyliczone samodzielnie): ${omitted}. Nie zostały uwzględnione w wyniku.`,
+      pages: [],
+    });
+  }
+  if (!response.discrepancies) {
+    findings.push({
+      type: 'discrepancies_not_checked',
+      severity: 'info',
+      title: 'Nie sprawdzono rozbieżności w treści',
+      description:
+        'Model nie zdążył odpowiedzieć na pytanie o rozbieżności w treści dokumentu, więc ta lista jest pusta. Pozostałe wyniki są kompletne. Ponowna analiza zwykle ją uzupełnia.',
+      pages: [],
+    });
+  }
+  if (reported.length > confirmed.length) {
+    findings.push({
+      type: 'omitted_discrepancies',
+      severity: 'info',
+      title: 'Pominięto niepotwierdzone rozbieżności',
+      description: `Model wskazał rozbieżności, których cytatów nie udało się odnaleźć w dwóch miejscach dokumentu: ${reported.length - confirmed.length}. Nie zostały pokazane.`,
+      pages: [],
+    });
+  }
+  if (confirmed.length > discrepancies.length) {
+    findings.push({
+      type: 'more_discrepancies',
+      severity: 'info',
+      title: 'Pokazano część rozbieżności',
+      description: `Model wskazał ${confirmed.length} rozbieżności. Pokazano ${MAX_DISCREPANCIES} pierwszych, żeby lista pozostała czytelna.`,
       pages: [],
     });
   }
@@ -181,15 +345,17 @@ export function buildAnalysis(input: BuildInput): Analysis {
     amounts,
     dates,
     keywords: response.keywords,
+    discrepancies,
     meta: {
-      schemaVersion: '1.0',
+      schemaVersion: '1.1',
       analyzedAt: new Date().toISOString(),
       model: input.model,
       durationMs: Math.round(input.durationMs),
-      mode: notCompared.length === 0 && unreadable.length === 0 ? 'full' : 'selective',
+      mode: compared.length === pages.length ? 'full' : 'selective',
       pagesFromImage: imagePages,
-      pagesCompared: pages.filter((page) => page.compared).map((page) => page.page),
+      pagesCompared: compared,
       pagesNotCompared: notCompared,
+      pagesOcrFailed: ocrFailed,
       pagesUnreadable: unreadable,
     },
     findings,

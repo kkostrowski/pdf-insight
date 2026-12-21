@@ -18,7 +18,7 @@ import { validatePdfFile } from './lib/validateFile';
 type View =
   | { kind: 'idle' }
   | { kind: 'working'; fileName: string; step: Step; detail?: string }
-  | { kind: 'done'; analysis: Analysis }
+  | { kind: 'done'; analysis: Analysis; file: File | null }
   | { kind: 'error'; message: string; file: File | null };
 
 /** Główny komponent: trzyma stan ekranu i uruchamia analizę. */
@@ -60,7 +60,7 @@ export default function App() {
       );
       if (current.signal.aborted) return;
       setHistory(saveToHistory(analysis));
-      setView({ kind: 'done', analysis });
+      setView({ kind: 'done', analysis, file });
     } catch (error) {
       if (current.signal.aborted) return;
       const known = error instanceof AppError || error instanceof ApiError;
@@ -102,7 +102,7 @@ export default function App() {
             onOpen={(analysis) => {
               running.current?.abort();
               setHistoryOpen(false);
-              setView({ kind: 'done', analysis });
+              setView({ kind: 'done', analysis, file: null });
             }}
             onClear={() => {
               clearHistory();
@@ -138,7 +138,13 @@ export default function App() {
             onReset={reset}
           />
         )}
-        {view.kind === 'done' && <ResultView analysis={view.analysis} onReset={reset} />}
+        {view.kind === 'done' && (
+          <ResultView
+            analysis={view.analysis}
+            onReset={reset}
+            onRetry={view.file ? () => void start(view.file as File) : null}
+          />
+        )}
       </main>
 
       <footer className="footer">

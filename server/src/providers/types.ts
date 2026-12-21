@@ -11,6 +11,19 @@ export interface ChatMessage {
   content: string;
 }
 
+/**
+ * Błąd usługi dostawcy. "permanent" = ponowienie nic nie da (np. zły klucz, odrzucony plik),
+ * więc kolejka nie marnuje na nie czasu.
+ */
+export class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly permanent: boolean,
+  ) {
+    super(message);
+  }
+}
+
 /** Dostawca OCR: z obrazu strony robi listę bloków we wspólnym formacie aplikacji. */
 export interface OcrProvider {
   /** Nazwa do dziennika i komunikatów. */
@@ -20,9 +33,10 @@ export interface OcrProvider {
   /**
    * Rozpoznaje jedną stronę (obraz JPEG).
    * Zwraca bloki w kolejności czytania; pustą listę, gdy nic nie odczytał.
-   * Błąd usługi (sieć, przeciążenie) zgłasza wyjątkiem.
+   * Błąd usługi (sieć, przeciążenie) zgłasza wyjątkiem. "signal" przerywa wywołanie
+   * po upływie czasu albo gdy klient zrezygnował.
    */
-  recognize(jpeg: Uint8Array<ArrayBuffer>): Promise<OcrBlock[]>;
+  recognize(jpeg: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<OcrBlock[]>;
 }
 
 /** Dostawca modelu językowego: dostaje rozmowę, zwraca odpowiedź w postaci tekstu JSON. */
@@ -36,6 +50,7 @@ export interface LlmProvider {
    * "reasoning" mówi, czy model ma się przed odpowiedzią namyślać (wolniej, staranniej).
    * Kształt danych sprawdza wspólny kod (Zod), nie dostawca.
    * Problemy zgłasza przez HttpError z kodem TIMEOUT albo AI_UNAVAILABLE.
+   * "signal" (opcjonalny) przerywa wywołanie, gdy klient zrezygnował z analizy.
    */
-  completeJson(messages: ChatMessage[], reasoning: boolean): Promise<string>;
+  completeJson(messages: ChatMessage[], reasoning: boolean, signal?: AbortSignal): Promise<string>;
 }

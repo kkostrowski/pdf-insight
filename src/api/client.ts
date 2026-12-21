@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { OCR_BATCH_CHARS } from '../../shared/limits';
 import {
   AnalyzeResponseSchema,
   ApiErrorSchema,
@@ -71,13 +72,48 @@ async function post<T>(
   return parsed.data;
 }
 
-/** Wysyła obrazy stron do rozpoznania (OCR). Zwraca wynik dla każdej strony. */
+/**
+ * Dzieli listę na paczki, których łączny rozmiar nie przekracza "maxSize".
+ * Element większy niż cały limit dostaje własną paczkę.
+ */
+export function batchBySize<T>(items: T[], sizeOf: (item: T) => number, maxSize: number): T[][] {
+  const batches: T[][] = [];
+  let size = 0;
+  for (const item of items) {
+    if (batches.length === 0 || size + sizeOf(item) > maxSize) {
+      batches.push([]);
+      size = 0;
+    }
+    batches[batches.length - 1].push(item);
+    size += sizeOf(item);
+  }
+  return batches;
+}
+
+/**
+ * Wysyła obrazy stron do rozpoznania (OCR), w paczkach o ograniczonym rozmiarze,
+ * żeby żadne żądanie nie przekroczyło limitu serwera. Zwraca wyniki stron z paczek,
+ * które się powiodły. Strony z nieudanej paczki po prostu nie mają wyniku, a wywołujący
+ * oznacza je jako nieporównane z obrazem. Rezygnację użytkownika i przekroczony limit
+ * żądań przekazujemy dalej jako błąd.
+ */
 export async function postOcr(
   pages: Array<{ page: number; image: string }>,
   signal: AbortSignal,
 ): Promise<OcrPageResult[]> {
-  const result = await post('/ocr', { pages }, OcrResponseSchema, signal);
-  return result.pages;
+  const batches = batchBySize(pages, (page) => page.image.length, OCR_BATCH_CHARS);
+  const outcomes = await Promise.allSettled(
+    batches.map((batch) => post('/ocr', { pages: batch }, OcrResponseSchema, signal)),
+  );
+  signal.throwIfAborted();
+  const results: OcrPageResult[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'fulfilled') results.push(...outcome.value.pages);
+    else if (outcome.reason instanceof ApiError && outcome.reason.code === 'RATE_LIMITED') {
+      throw outcome.reason;
+    }
+  }
+  return results;
 }
 
 /** Wysyła tekst stron do analizy AI. Zwraca sprawdzony wynik modelu i nazwę modelu. */

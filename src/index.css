@@ -476,3 +476,13 @@ th {
   color: var(--muted);
   font-style: italic;
 }
+
+/* Lista miejsc w dokumencie pod opisem rozbieżności */
+.sources {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.quote.inline {
+  display: inline;
+}

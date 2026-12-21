@@ -1,10 +1,10 @@
-import { MAX_OCR_PAGES, MAX_PAGES, MIN_TEXT_CHARS } from '../../shared/limits';
-import type { Analysis, OcrBlock } from '../../shared/schema';
-import { ApiError, postAnalyze, postOcr } from '../api/client';
+import { hasEnoughContent, MAX_OCR_PAGES, MAX_PAGES, MIN_WORDS } from '../../shared/limits';
+import type { Analysis } from '../../shared/schema';
+import { postAnalyze, postOcr } from '../api/client';
 import { buildAnalysis } from './analysis';
 import { chooseOcrPages, mergePage } from './merge';
-import { openPdf, readNativePage, renderPageJpeg } from './pdf';
-import { AppError, type NativePage } from './types';
+import { openPdf, readNativePage, renderPage } from './pdf';
+import { AppError, type NativePage, type OcrRead } from './types';
 
 /** Etapy pokazywane użytkownikowi w trakcie pracy. Każdy odpowiada prawdziwej czynności. */
 export type Step = 'read' | 'ocr' | 'ai' | 'verify';
@@ -13,7 +13,7 @@ export type Step = 'read' | 'ocr' | 'ai' | 'verify';
  * Cały przebieg analizy jednego pliku, od otwarcia PDF do gotowego wyniku.
  *
  * 1. Odczyt tekstu z PDF (w przeglądarce, plik nie jest nigdzie wysyłany w całości).
- * 2. Narysowanie stron i wysłanie obrazów do OCR.
+ * 2. Narysowanie stron: obraz idzie do OCR, a na pikselach sprawdzamy, czy tekst pliku widać.
  * 3. Połączenie obu odczytów (merge) i odsianie tekstu niewidocznego.
  * 4. Analiza AI na serwerze.
  * 5. Kontrola wyniku z treścią dokumentu i walidacja schematem.
@@ -47,30 +47,39 @@ export async function runAnalysis(
     const images: Array<{ page: number; image: string }> = [];
     for (const pageNumber of chooseOcrPages(natives, MAX_OCR_PAGES)) {
       onStep('read', `strona ${pageNumber} z ${total}`);
-      images.push({ page: pageNumber, image: await renderPageJpeg(pdf, pageNumber) });
+      const rendered = await renderPage(pdf, natives[pageNumber - 1]);
+      natives[pageNumber - 1] = rendered.native;
+      images.push({ page: pageNumber, image: rendered.image });
       signal.throwIfAborted();
     }
 
+    // Wynik OCR każdej strony: bloki, 'failed' (wysłana, ale bez odpowiedzi) albo 'skipped'
+    // (niewysłana). Awaria OCR nie przerywa analizy: zostaje tekst z pliku i ostrzeżenie.
     onStep('ocr');
-    const ocrBlocks = new Map<number, OcrBlock[]>();
-    try {
-      for (const page of await postOcr(images, signal)) {
-        if (page.ok) ocrBlocks.set(page.page, page.blocks);
-      }
-    } catch (error) {
-      // Bez OCR da się jeszcze przeanalizować sam tekst z PDF (wynik dostanie adnotację).
-      // Przerwanie przez użytkownika i przekroczony limit żądań przekazujemy dalej.
-      if (signal.aborted) throw error;
-      if (error instanceof ApiError && error.code === 'RATE_LIMITED') throw error;
+    const reads = new Map<number, OcrRead>(images.map(({ page }) => [page, 'failed']));
+    for (const page of await postOcr(images, signal)) {
+      if (page.ok) reads.set(page.page, page.blocks);
     }
 
     // 3. Połączenie odczytów.
-    const merged = natives.map((native) => mergePage(native, ocrBlocks.get(native.page) ?? null));
-    const chars = merged.reduce((sum, page) => sum + page.text.length, 0);
-    if (chars < MIN_TEXT_CHARS) {
+    const merged = natives.map((native) => mergePage(native, reads.get(native.page) ?? 'skipped'));
+    const text = merged.map((page) => page.text).join('\n');
+    if (!hasEnoughContent(text)) {
+      // Trzy różne przyczyny, trzy różne komunikaty. Ponowienie ma sens tylko przy awarii OCR.
+      if (merged.some((page) => page.check === 'failed')) {
+        throw new AppError(
+          'Nie udało się odczytać obrazu stron, a sam plik zawiera za mało tekstu (to zapewne skan). ' +
+            'Usługa rozpoznawania tekstu chwilowo nie odpowiada. Spróbuj ponownie za chwilę.',
+          true,
+        );
+      }
+      if (!text.trim()) {
+        throw new AppError(
+          'W tym pliku nie ma tekstu do analizy: strony są puste albo nie ma na nich czytelnych słów.',
+        );
+      }
       throw new AppError(
-        'W dokumencie jest za mało tekstu, żeby przygotować rzetelne podsumowanie. ' +
-          'Jeśli to skan, mógł nie zostać rozpoznany.',
+        `W dokumencie jest za mało tekstu, żeby przygotować rzetelne podsumowanie (potrzeba co najmniej ${MIN_WORDS} słów).`,
       );
     }
 

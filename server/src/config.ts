@@ -35,7 +35,12 @@ export const config = {
 
   /** Ile stron naraz wysyłamy do OCR (DeepSeek pozwala na 15 równoległych). */
   ocrConcurrency: 12,
-  /** Limity czasu w milisekundach. */
-  ocrTimeoutMs: 20_000,
-  llmTimeoutMs: 60_000,
+  /**
+   * Limity czasu w milisekundach. Typowo OCR strony trwa 2–4 s, a odpowiedź modelu 6–17 s.
+   * Jedna strona ma na OCR łącznie ocrBudgetMs (ze wszystkimi ponowieniami), a jedna próba
+   * modelu llmTimeoutMs: dwie próby mieszczą się w 90 s, po których przeglądarka przestaje czekać.
+   */
+  ocrTimeoutMs: 10_000,
+  ocrBudgetMs: 15_000,
+  llmTimeoutMs: 40_000,
 };

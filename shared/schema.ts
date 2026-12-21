@@ -63,13 +63,34 @@ const pageNumber = z.number().int().min(1);
 const documentType = z.enum(DOCUMENT_TYPES);
 const entities = z.object({ organizations: z.array(text), people: z.array(text) });
 
+/**
+ * Rodzaje rozbieżności w treści dokumentu:
+ *  - conflict: dwa miejsca podają różne wartości tej samej rzeczy,
+ *  - amendment: późniejsza część (aneks, korekta) zmienia wcześniejszy zapis,
+ *  - approximation: wartość przybliżona w jednym miejscu i dokładna w innym,
+ *  - reading_error: różnica wygląda na błąd odczytu skanu, a nie na treść dokumentu.
+ */
+export const DISCREPANCY_KINDS = [
+  'conflict',
+  'amendment',
+  'approximation',
+  'reading_error',
+] as const;
+
+/** Jedna rozbieżność: rodzaj, opis i miejsca w dokumencie (strona + dosłowny cytat). */
+const discrepancy = z.object({
+  kind: z.enum(DISCREPANCY_KINDS),
+  description: text,
+  sources: z.array(z.object({ page: pageNumber, quote: z.string() })),
+});
+
 /** Skąd pochodzi treść strony: z tekstu PDF, z obrazu (OCR) albo z obu. */
 export const PageSourceSchema = z.enum(['text', 'image', 'mixed']);
 
 // ── Odpowiedź modelu AI ───────────────────────────────────────────────────────
-// Model dostaje dwa pytania równolegle: o opis dokumentu i o liczby (kwoty, daty).
-// Zmierzone: tak jest kilka razy szybciej niż jednym pytaniem, a przy liczbach
-// obowiązkowy cytat ("quote") usuwa pomyłki, które model robił bez niego.
+// Model dostaje równolegle osobne pytania: o opis dokumentu, o liczby (kwoty, daty)
+// i o rozbieżności w treści. Zmierzone: tak jest kilka razy szybciej niż jednym pytaniem,
+// a przy liczbach obowiązkowy cytat ("quote") usuwa pomyłki, które model robił bez niego.
 
 /**
  * Odpowiedź na pierwsze pytanie: opis dokumentu.
@@ -94,6 +115,8 @@ export const DescriptionSchema = z.object({
  * "quote" to dosłowny fragment dokumentu, z którego model wziął wartość.
  */
 export const NumbersSchema = z.object({
+  // Język dokumentu, który model ma ustalić, zanim zacznie pisać opisy kwot i dat.
+  language: language.optional(),
   amounts: z.array(
     z.object({
       quote: z.string(),
@@ -109,10 +132,37 @@ export const NumbersSchema = z.object({
   aiInstructionPages: z.array(pageNumber).optional(),
 });
 
-/** Pełny wynik modelu: obie odpowiedzi złożone w jeden obiekt. */
+/** Miejsce w dokumencie wskazane przez model: numer strony i dosłowny cytat. */
+const passage = z.object({ page: pageNumber, quote: z.string() });
+
+/**
+ * Odpowiedź na trzecie pytanie: porównanie miejsc, w których dokument mówi o tym samym.
+ * Model wypisuje pary fragmentów i przy każdej najpierw zapisuje krótkie sprawdzenie
+ * ("check"), a dopiero potem ocenę ("relation"). Dzięki temu ma gdzie policzyć termin
+ * albo elementy listy bez osobnego, wolnego trybu namysłu. Większość par dostaje ocenę
+ * "same" (zgodne); rozbieżnością jest tylko para z oceną z listy DISCREPANCY_KINDS.
+ */
+export const ChecksSchema = z.object({
+  checks: z.array(
+    z.object({
+      subject: z.string().optional(),
+      first: passage,
+      second: passage,
+      check: z.string().optional(),
+      relation: z.string(),
+      description: z.string().optional(),
+    }),
+  ),
+});
+
+/** Pełny wynik modelu: odpowiedzi na wszystkie pytania złożone w jeden obiekt. */
 export const ModelResponseSchema = z.object({
-  ...DescriptionSchema.shape,
   ...NumbersSchema.shape,
+  // Opis idzie drugi: jego "language" (ustalony z namysłem) jest językiem całego wyniku.
+  ...DescriptionSchema.shape,
+  // Rozbieżności wybrane z odpowiedzi na trzecie pytanie. Brak pola albo null oznacza,
+  // że tego pytania nie udało się zadać: wtedy lista jest "niesprawdzona", a nie "pusta".
+  discrepancies: z.array(discrepancy).nullable().optional(),
 });
 
 /** Opis jednego fragmentu długiego dokumentu: podsumowanie może być krótsze. */
@@ -165,7 +215,8 @@ export const AnalysisSchema = z.object({
       value: z.number(),
       currency,
       context: text,
-      // Dosłowny fragment dokumentu, z którego pochodzi wartość.
+      // Dosłowny fragment dokumentu, z którego pochodzi wartość. Pusty, gdy cytatu
+      // podanego przez model nie udało się odnaleźć w dokumencie.
       quote: z.string(),
       sourcePage: pageNumber,
       sourceType: PageSourceSchema,
@@ -183,6 +234,11 @@ export const AnalysisSchema = z.object({
     }),
   ),
   keywords: z.array(text),
+  // Rozbieżności w treści dokumentu. Każda ma co najmniej dwa miejsca odnalezione na stronach.
+  // "default" pozwala otworzyć z historii wyniki zapisane przed dodaniem tego pola.
+  discrepancies: z
+    .array(discrepancy.extend({ sources: discrepancy.shape.sources.min(2) }))
+    .default([]),
   meta: z.object({
     schemaVersion: text,
     analyzedAt: text,
@@ -193,6 +249,8 @@ export const AnalysisSchema = z.object({
     pagesFromImage: z.array(pageNumber),
     pagesCompared: z.array(pageNumber),
     pagesNotCompared: z.array(pageNumber),
+    // Strony, dla których usługa OCR zawiodła (porównanie z obrazem się nie odbyło).
+    pagesOcrFailed: z.array(pageNumber).default([]),
     pagesUnreadable: z.array(pageNumber),
   }),
   findings: z.array(FindingSchema),
@@ -265,10 +323,16 @@ export type ModelResponse = z.infer<typeof ModelResponseSchema>;
 export type Description = z.infer<typeof DescriptionSchema>;
 export type Numbers = z.infer<typeof NumbersSchema>;
 /** Wynik jednego fragmentu długiego dokumentu: jego opis i jego liczby. */
-export type ChunkResponse = z.infer<typeof ChunkDescriptionSchema> & Numbers;
+export type ChunkResponse = z.infer<typeof ChunkDescriptionSchema> &
+  Numbers &
+  Pick<ModelResponse, 'discrepancies'>;
 export type Overview = z.infer<typeof OverviewSchema>;
 export type Analysis = z.infer<typeof AnalysisSchema>;
 export type Finding = z.infer<typeof FindingSchema>;
+export type Discrepancy = Analysis['discrepancies'][number];
+/** Rozbieżność w postaci podanej przez model, przed sprawdzeniem cytatów. */
+export type ReportedDiscrepancy = z.infer<typeof discrepancy>;
+export type Checks = z.infer<typeof ChecksSchema>['checks'];
 export type PageSource = z.infer<typeof PageSourceSchema>;
 export type PageText = z.infer<typeof AnalyzeRequestSchema>['pages'][number];
 export type OcrBlock = z.infer<typeof OcrBlockSchema>;

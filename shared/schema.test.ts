@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { AnalysisSchema, isRealDate, ModelResponseSchema, type ModelResponse } from './schema';
+import { hasEnoughContent } from './limits';
+import {
+  AnalysisSchema,
+  ChecksSchema,
+  isRealDate,
+  ModelResponseSchema,
+  type ModelResponse,
+} from './schema';
 
 /** Poprawna odpowiedź modelu, od której zaczyna każdy test (potem psujemy jedno pole). */
 function validResponse(): ModelResponse {
@@ -140,6 +147,78 @@ describe('ModelResponseSchema', () => {
   });
 });
 
+describe('rozbieżności w odpowiedzi modelu', () => {
+  const item = {
+    kind: 'conflict',
+    description: 'Dwa różne terminy.',
+    sources: [
+      { page: 1, quote: 'termin 14 dni' },
+      { page: 3, quote: 'termin 30 dni' },
+    ],
+  };
+
+  it('przyjmuje listę porównanych par, także pustą i bez pól pomocniczych', () => {
+    const first = { page: 1, quote: 'termin 14 dni' };
+    const second = { page: 3, quote: 'termin 30 dni' };
+    const full = {
+      subject: 'termin',
+      first,
+      second,
+      check: '14 to nie 30',
+      relation: 'conflict',
+      description: 'Różne terminy.',
+    };
+    expect(ChecksSchema.safeParse({ checks: [full] }).success).toBe(true);
+    expect(ChecksSchema.safeParse({ checks: [{ first, second, relation: 'same' }] }).success).toBe(
+      true,
+    );
+    expect(ChecksSchema.safeParse({ checks: [] }).success).toBe(true);
+  });
+
+  it('odrzuca parę bez numeru strony albo bez oceny', () => {
+    const first = { page: 1, quote: 'a' };
+    for (const broken of [
+      { first, second: { quote: 'b' }, relation: 'same' },
+      { first, second: { page: 0, quote: 'b' }, relation: 'same' },
+      { first, second: first },
+    ]) {
+      expect(ChecksSchema.safeParse({ checks: [broken] }).success).toBe(false);
+    }
+  });
+
+  it('w pełnym wyniku modelu odrzuca nieznany rodzaj rozbieżności i pusty opis', () => {
+    for (const broken of [
+      { ...item, kind: 'wymyślony rodzaj' },
+      { ...item, description: ' ' },
+    ]) {
+      expect(
+        ModelResponseSchema.safeParse({ ...validResponse(), discrepancies: [broken] }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('w pełnym wyniku modelu lista może być pusta albo oznaczona jako niesprawdzona', () => {
+    for (const discrepancies of [[item], [], null, undefined]) {
+      expect(ModelResponseSchema.safeParse({ ...validResponse(), discrepancies }).success).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe('hasEnoughContent', () => {
+  it('przyjmuje krótki, ale treściwy dokument i odrzuca strzęp tekstu', () => {
+    expect(
+      hasEnoughContent(
+        'Faktura 7. Wystawiona 3 maja 2025 przez Studio Dąb. Do zapłaty 120 PLN do 17 maja 2025.',
+      ),
+    ).toBe(true);
+    expect(hasEnoughContent('Notatka.')).toBe(false);
+    expect(hasEnoughContent('— — — . . . 1 2 3 a b c')).toBe(false);
+    expect(hasEnoughContent('')).toBe(false);
+  });
+});
+
 describe('AnalysisSchema (końcowy eksport)', () => {
   /** Przykład z briefu jako poprawny JSON (bez komentarzy), z dodanymi polami aplikacji. */
   const example = {
@@ -192,6 +271,19 @@ describe('AnalysisSchema (końcowy eksport)', () => {
 
   it('przyjmuje pełny wynik', () => {
     expect(AnalysisSchema.safeParse(example).success).toBe(true);
+  });
+
+  it('otwiera wynik zapisany przed dodaniem rozbieżności (historia starszej wersji)', () => {
+    const parsed = AnalysisSchema.parse(example);
+    expect(parsed.discrepancies).toEqual([]);
+    expect(parsed.meta.pagesOcrFailed).toEqual([]);
+  });
+
+  it('wymaga co najmniej dwóch źródeł każdej rozbieżności', () => {
+    const one = { kind: 'conflict', description: 'Opis.', sources: [{ page: 1, quote: 'a' }] };
+    const two = { ...one, sources: [...one.sources, { page: 2, quote: 'b' }] };
+    expect(AnalysisSchema.safeParse({ ...example, discrepancies: [one] }).success).toBe(false);
+    expect(AnalysisSchema.safeParse({ ...example, discrepancies: [two] }).success).toBe(true);
   });
 
   it('wymaga wszystkich pól z briefu', () => {

@@ -1,13 +1,21 @@
 import type { OcrBlock, PageSource } from '../../shared/schema';
-import type { MergedPage, NativePage } from './types';
+import type { MergedPage, NativePage, OcrRead } from './types';
+import { currenciesIn } from './verify';
 
 // Łączenie dwóch odczytów tej samej strony:
 //  - tekst z pliku PDF ma dokładne litery i cyfry, ale może zawierać treść niewidoczną na stronie,
 //  - OCR widzi to, co widzi człowiek: układ strony, kolejność czytania, tabele, skany.
 // Zasada: OCR mówi, GDZIE są bloki i w jakiej kolejności; LITERY bierzemy z PDF.
+// Tam, gdzie oba odczyty się nie zgadzają, wygrywa to, co widać na stronie.
 
 /** Margines dopasowania położenia (w skali 0–1000): prostokąty z OCR nie są co do piksela. */
 const TOLERANCE = 6;
+
+/** Od tylu słów brak wiersza na obrazie liczymy jako ukryty tekst. Krótsze bywają pomyłką OCR. */
+const MIN_HIDDEN_WORDS = 3;
+
+/** Gdy plik zawiera mniej niż tę część słów widocznych w bloku, blok jest w większości obrazem. */
+const MIN_NATIVE_SHARE = 0.6;
 
 /** Zamienia tekst na listę słów małymi literami, bez interpunkcji. Służy do porównań. */
 export function words(text: string): string[] {
@@ -51,6 +59,51 @@ export function digitDiff(nativeText: string, imageText: string): string | null 
     parts.push(`tylko w tekście PDF: ${onlyNative.slice(0, 6).join(', ')}`);
   if (onlyImage.length > 0) parts.push(`tylko na obrazie: ${onlyImage.slice(0, 6).join(', ')}`);
   return parts.join('; ');
+}
+
+/** Wszystkie cyfry tekstu jednym ciągiem, w kolejności czytania ("A 100 B 200" to "100200"). */
+function digitTrail(text: string): string {
+  return (text.normalize('NFKC').match(/\d/g) ?? []).join('');
+}
+
+/**
+ * Czy oba odczyty nazywają różne waluty (np. plik EUR, obraz USD).
+ * Zgłaszamy tylko zamianę: każda strona ma walutę, której nie ma druga. Sam brak waluty
+ * w jednym z odczytów bywa pomyłką OCR w jednej literze ("zl" zamiast "zł").
+ */
+function currencySwap(nativeText: string, imageText: string): string | null {
+  const native = currenciesIn(nativeText);
+  const image = currenciesIn(imageText);
+  const onlyNative = [...native].filter((code) => !image.has(code));
+  const onlyImage = [...image].filter((code) => !native.has(code));
+  if (onlyNative.length === 0 || onlyImage.length === 0) return null;
+  return `waluta w tekście PDF: ${onlyNative.join(', ')}, na obrazie: ${onlyImage.join(', ')}`;
+}
+
+/**
+ * Odsiewa wiersze, których nie widać na obrazie strony.
+ * Wiersz zostaje, gdy OCR odczytał co najmniej połowę jego słów. Krótki wiersz bez pokrycia
+ * też zostaje (jedna pomylona litera to dla OCR nic nadzwyczajnego), chyba że stoi tuż
+ * za ukrytym wierszem: wtedy jest końcówką tego samego ukrytego akapitu.
+ * Nie patrzymy na treść ani rozmiar czcionki, więc reguła nie jest pisana pod jeden dokument.
+ */
+function screenLines(text: string, imageWords: Set<string>): { kept: string; hidden: number } {
+  const kept: string[] = [];
+  let hidden = 0;
+  let afterHidden = false;
+  for (const line of text.split('\n')) {
+    const lineWords = words(line);
+    if (lineWords.length === 0) continue;
+    const seen = lineWords.filter((word) => imageWords.has(word)).length / lineWords.length;
+    if (seen < 0.5 && (lineWords.length >= MIN_HIDDEN_WORDS || afterHidden)) {
+      if (lineWords.length >= MIN_HIDDEN_WORDS) hidden += 1;
+      afterHidden = true;
+      continue;
+    }
+    afterHidden = false;
+    kept.push(line.trimEnd());
+  }
+  return { kept: kept.join('\n').trim(), hidden };
 }
 
 /** Czy prostokąt "inner" leży w całości wewnątrz prostokąta "outer". */
@@ -97,39 +150,49 @@ function label(type: OcrBlock['type'], content: string): string {
 /**
  * Łączy tekst z PDF z odczytem OCR jednej strony.
  *
- * 1. Każdy kawałek tekstu z PDF trafia do bloku OCR, w którego prostokącie leży.
+ * 0. Kawałki, w których miejscu obraz strony jest pusty (sprawdzone na pikselach przy
+ *    rysowaniu), odpadają od razu. To działa także wtedy, gdy OCR zawiedzie.
+ * 1. Każdy pozostały kawałek trafia do bloku OCR, w którego prostokącie leży.
  *    Wewnątrz bloku zostaje kolejność i odstępy z PDF (inaczej słowa by się rozpadały).
- * 2. Bloki wypisujemy w kolejności OCR, czyli tak, jak czyta się stronę.
- * 3. Kawałki spoza wszystkich bloków sprawdzamy drugim sygnałem: czy ich słowa są w OCR.
- *    Tekst, który jest w pliku, a nie ma go ani w żadnym bloku, ani w odczycie obrazu,
- *    jest niewidoczny dla człowieka. Pomijamy go i liczymy. Nie patrzymy przy tym na
- *    treść ani rozmiar czcionki, więc reguła nie jest pisana pod jeden dokument.
- * 4. Bloki bez tekstu z PDF (skan, tekst w obrazku) bierzemy z OCR.
+ * 2. Z każdego bloku i z tekstu spoza bloków odsiewamy wiersze, których OCR nie odczytał:
+ *    tekst jest w pliku, ale człowiek go nie widzi. Pomijamy go i liczymy.
+ * 3. Dla każdego bloku wybieramy treść: z PDF, gdy oba odczyty się zgadzają; z OCR, gdy plik
+ *    ma tylko skrawek tego, co widać (skan ze stopką), albo gdy liczby stoją w innej kolejności.
+ * 4. Bloki wypisujemy w kolejności OCR, czyli tak, jak czyta się stronę.
  */
-export function mergePage(native: NativePage, ocrBlocks: OcrBlock[] | null): MergedPage {
-  const nativeText = native.pieces
+export function mergePage(native: NativePage, ocr: OcrRead): MergedPage {
+  // Krok 0. Niewidoczny kawałek zostawia po sobie pusty tekst, żeby nie zgubić końca wiersza.
+  const unseen = native.pieces.filter((piece) => piece.invisible);
+  const pieces = native.pieces.map((piece) => (piece.invisible ? { ...piece, str: '' } : piece));
+  let hiddenLines = unseen
+    .map((piece) => piece.str + (piece.eol ? '\n' : ' '))
+    .join('')
+    .split('\n')
+    .filter((line) => words(line).length >= MIN_HIDDEN_WORDS).length;
+  const nativeText = pieces
     .map((piece) => piece.str + (piece.eol ? '\n' : ''))
     .join('')
     .trim();
-  const blocks = ocrBlocks ?? [];
 
-  // Brak odczytu z OCR (strony nie wysłano albo OCR zawiódł): zostaje sam tekst z PDF.
-  if (blocks.length === 0) {
+  // Bez odczytu OCR zostaje sam tekst z PDF. Pusty odczyt przy stronie z tekstem też
+  // traktujemy jak awarię: OCR czasem oddaje pustą stronę, choć coś na niej jest.
+  if (typeof ocr === 'string' || (ocr.length === 0 && nativeText)) {
     return {
       page: native.page,
       text: nativeText,
       source: 'text',
-      compared: false,
-      hiddenLines: 0,
+      check: typeof ocr === 'string' ? ocr : 'failed',
+      hiddenLines,
       numberDiff: null,
     };
   }
+  const blocks = ocr;
 
   // Krok 1: rozkładamy kawałki tekstu z PDF do bloków.
   const parts: string[][] = blocks.map(() => []);
   const loose: string[] = [];
   let target: string[] | null = null;
-  for (const piece of native.pieces) {
+  for (const piece of pieces) {
     const chunk = piece.str + (piece.eol ? '\n' : '');
     if (!piece.str.trim()) {
       target?.push(chunk); // spacja lub koniec wiersza: idzie tam, gdzie poprzedni kawałek
@@ -140,67 +203,78 @@ export function mergePage(native: NativePage, ocrBlocks: OcrBlock[] | null): Mer
     target.push(chunk);
   }
 
-  // Krok 3: wiersze spoza bloków. Widoczne zostają, niewidoczne pomijamy.
+  // Krok 2: odsiewamy wiersze, których nie ma w odczycie obrazu.
   const imageWords = new Set(words(blocks.map((block) => block.text).join(' ')));
-  const visibleLoose: string[] = [];
-  let hiddenLines = 0;
-  for (const line of loose.join('').split('\n')) {
-    const lineWords = words(line);
-    if (lineWords.length === 0) continue;
-    const seen = lineWords.filter((word) => imageWords.has(word)).length / lineWords.length;
-    if (seen >= 0.5) visibleLoose.push(line.trim());
-    else if (lineWords.length >= 3) hiddenLines += 1;
-    // krótszy fragment, którego nie widać na obrazie, pomijamy bez ostrzeżenia
-  }
+  const screened = [...parts, loose].map((part) => screenLines(part.join(''), imageWords));
+  hiddenLines += screened.reduce((sum, part) => sum + part.hidden, 0);
+  const own = screened.slice(0, blocks.length).map((part) => part.kept);
+  const visibleLoose = screened[blocks.length].kept;
 
-  // Kroki 2 i 4: składamy tekst strony w kolejności bloków.
+  // Kroki 3 i 4: wybieramy treść każdego bloku i składamy stronę w kolejności bloków.
   const output: string[] = [];
+  const diffs: string[] = [];
   let fromNative = 0;
   let fromImage = 0;
-  let comparedNative = '';
-  let comparedImage = '';
   blocks.forEach((block, index) => {
-    const own = parts[index].join('').trim();
-    if (own) {
-      fromNative += 1;
-      comparedNative += ` ${own}`;
-      comparedImage += ` ${block.text}`;
-      output.push(label(block.type, own));
-      return;
-    }
-    // Blok-pojemnik (np. lista), którego treść trafiła już do mniejszych bloków w środku.
-    const isContainer = blocks.some(
-      (other, otherIndex) =>
-        otherIndex !== index && parts[otherIndex].length > 0 && isInside(other.box, block.box),
+    // Bloki leżące w środku tego bloku (np. punkty wewnątrz listy).
+    const inner = blocks.flatMap((other, at) =>
+      at !== index && isInside(other.box, block.box) ? [own[at]] : [],
     );
-    if (block.text && !isContainer) {
+    const useImage = () => {
       fromImage += 1;
       output.push(label(block.type, block.text));
+    };
+    if (!own[index]) {
+      // Blok bez tekstu w pliku: skan albo tekst w obrazku. Blok-pojemnik, którego treść
+      // trafiła już do mniejszych bloków w środku, pomijamy, żeby jej nie powtarzać.
+      if (block.text && !inner.some(Boolean)) useImage();
+      return;
     }
+    // Plik ma tylko skrawek tego, co widać w bloku (np. samą stopkę na skanie): bierzemy obraz.
+    const fileWords = new Set(words([own[index], ...inner].join(' ')));
+    const blockWords = words(block.text);
+    const share = blockWords.filter((word) => fileWords.has(word)).length / blockWords.length;
+    if (blockWords.length >= MIN_HIDDEN_WORDS && share < MIN_NATIVE_SHARE) return useImage();
+
+    const diff = digitDiff(own[index], block.text) ?? currencySwap(own[index], block.text);
+    if (diff) diffs.push(diff);
+    // Te same liczby, ale w innej kolejności niż na obrazie: bierzemy układ, który widzi
+    // człowiek. Cyfry obu odczytów są zgodne, więc odczyt z obrazu jest tu pewny.
+    // Tabel to nie dotyczy: tam plik i OCR mogą iść innym porządkiem komórek.
+    if (!diff && block.type !== 'table' && digitTrail(own[index]) !== digitTrail(block.text)) {
+      diffs.push('liczby w tekście PDF stoją w innej kolejności niż na obrazie (użyto obrazu)');
+      return useImage();
+    }
+    fromNative += 1;
+    output.push(label(block.type, own[index]));
   });
-  if (visibleLoose.length > 0) output.push(visibleLoose.join('\n'));
+  if (visibleLoose) output.push(visibleLoose);
 
   const source: PageSource = fromImage === 0 ? 'text' : fromNative === 0 ? 'image' : 'mixed';
   return {
     page: native.page,
     text: output.join('\n'),
     source,
-    compared: true,
+    check: 'compared',
     hiddenLines,
-    numberDiff: fromNative > 0 ? digitDiff(comparedNative, comparedImage) : null,
+    numberDiff: diffs.length > 0 ? [...new Set(diffs)].join('; ') : null,
   };
 }
 
+/** Strona z mniejszą ilością tekstu w pliku to zapewne skan (czasem z samą tekstową stopką). */
+const SPARSE_PAGE_CHARS = 300;
+
 /**
  * Wybiera strony do OCR. Gdy dokument mieści się w limicie, bierzemy wszystkie.
- * Gdy jest dłuższy: najpierw strony bez tekstu (skany), potem kolejne od początku.
+ * Gdy jest dłuższy: najpierw strony z małą ilością tekstu (skany, także te z tekstową
+ * stopką), bo ich treści nie da się odczytać inaczej; potem kolejne od początku.
  */
 export function chooseOcrPages(pages: NativePage[], limit: number): number[] {
   if (pages.length <= limit) return pages.map((page) => page.page);
-  const hasText = (page: NativePage) => page.pieces.some((piece) => piece.str.trim());
-  const scans = pages.filter((page) => !hasText(page));
-  const rest = pages.filter(hasText);
-  return [...scans, ...rest]
+  const chars = (page: NativePage) => page.pieces.reduce((sum, piece) => sum + piece.str.length, 0);
+  const sparse = pages.filter((page) => chars(page) < SPARSE_PAGE_CHARS);
+  const rest = pages.filter((page) => chars(page) >= SPARSE_PAGE_CHARS);
+  return [...sparse, ...rest]
     .slice(0, limit)
     .map((page) => page.page)
     .sort((a, b) => a - b);

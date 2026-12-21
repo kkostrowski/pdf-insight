@@ -1,6 +1,6 @@
 import type { OcrBlock } from '../../../shared/schema';
 import { config } from '../config';
-import type { OcrProvider } from './types';
+import { ProviderError, type OcrProvider } from './types';
 
 // Adapter OCR dla usługi DeepSeek.
 // To jedyny plik, który zna adres tej usługi i format jej odpowiedzi. Na zewnątrz oddaje
@@ -65,7 +65,7 @@ export const deepseekOcr: OcrProvider = {
   ready: Boolean(config.deepseekApiKey),
 
   /** Jedno wywołanie usługi dla jednej strony. */
-  async recognize(jpeg) {
+  async recognize(jpeg, signal) {
     const form = new FormData();
     form.append('purpose', 'rich_layout_recognition');
     form.append('file', new Blob([jpeg], { type: 'image/jpeg' }), 'page.jpg');
@@ -74,9 +74,14 @@ export const deepseekOcr: OcrProvider = {
       method: 'POST',
       headers: { Authorization: `Bearer ${config.deepseekApiKey}` },
       body: form,
-      signal: AbortSignal.timeout(config.ocrTimeoutMs),
+      signal,
     });
-    if (!response.ok) throw new Error(`OCR HTTP ${response.status}`);
+    if (!response.ok) {
+      // Kody 4xx (poza "za dużo żądań" i "za długo") oznaczają błąd, którego ponowienie nie naprawi.
+      const permanent =
+        response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status);
+      throw new ProviderError(`OCR HTTP ${response.status}`, permanent);
+    }
 
     const data = (await response.json()) as {
       error?: unknown;

@@ -1,18 +1,37 @@
 import type { z } from 'zod';
 import { CHUNK_CHARS, SINGLE_CALL_CHARS } from '../../shared/limits';
 import {
+  ChecksSchema,
   ChunkDescriptionSchema,
   DescriptionSchema,
+  DISCREPANCY_KINDS,
   NumbersSchema,
   OverviewSchema,
+  type Checks,
   type ChunkResponse,
   type ModelResponse,
   type PageText,
+  type ReportedDiscrepancy,
 } from '../../shared/schema';
 import { HttpError } from './http';
 import { llmProvider } from './providers';
 import type { ChatMessage } from './providers/types';
-import { buildDescriptionMessages, buildNumbersMessages, buildOverviewMessages } from './prompt';
+import {
+  buildDescriptionMessages,
+  buildDiscrepancyMessages,
+  buildLanguageFixMessages,
+  buildNumbersMessages,
+  buildOverviewMessages,
+} from './prompt';
+
+/** Ile fragmentów długiego dokumentu analizujemy naraz (każdy to trzy pytania do modelu). */
+const CHUNK_CONCURRENCY = 4;
+
+/**
+ * Jak długo, licząc od zadania pytań, czekamy na odpowiedź o rozbieżnościach (zwykle ok. 7 s).
+ * To dodatek do wymagań briefu, więc nie może opóźnić wyniku ponad limit 30 sekund.
+ */
+const DISCREPANCY_WAIT_MS = 15_000;
 
 /**
  * Funkcja pytająca model; "reasoning" = czy model ma się namyślać.
@@ -82,14 +101,31 @@ export async function askForJson<T>(
 }
 
 /**
+ * Tnie tekst jednej strony na części do maxChars znaków, na granicach wierszy.
+ * Potrzebne tylko dla nietypowych plików z ogromną ilością tekstu na jednej stronie.
+ */
+function splitLongPage(page: PageText, maxChars: number): PageText[] {
+  const parts: PageText[] = [];
+  let rest = page.text;
+  while (rest.length > maxChars) {
+    const lineEnd = rest.lastIndexOf('\n', maxChars);
+    const cut = lineEnd > 0 ? lineEnd : maxChars;
+    parts.push({ ...page, text: rest.slice(0, cut) });
+    rest = rest.slice(cut);
+  }
+  return [...parts, { ...page, text: rest }];
+}
+
+/**
  * Dzieli strony na fragmenty o łącznej długości do maxChars znaków.
- * Granicą fragmentu jest zawsze granica strony, więc żadna strona nie jest cięta w połowie.
+ * Granicą fragmentu jest granica strony, więc zwykła strona nie jest cięta w połowie.
+ * Wyjątek: strona dłuższa niż cały fragment jest dzielona na części o tym samym numerze.
  */
 export function splitIntoChunks(pages: PageText[], maxChars: number): PageText[][] {
   const chunks: PageText[][] = [];
   let current: PageText[] = [];
   let size = 0;
-  for (const page of pages) {
+  for (const page of pages.flatMap((page) => splitLongPage(page, maxChars))) {
     if (current.length > 0 && size + page.text.length > maxChars) {
       chunks.push(current);
       current = [];
@@ -100,6 +136,28 @@ export function splitIntoChunks(pages: PageText[], maxChars: number): PageText[]
   }
   if (current.length > 0) chunks.push(current);
   return chunks;
+}
+
+/**
+ * Wykonuje zadanie dla każdego elementu listy, ale najwyżej "limit" zadań naraz.
+ * Zamiast wysyłać do modelu wszystkie fragmenty jednocześnie, kilku "pracowników"
+ * bierze kolejne fragmenty z listy, aż się skończą. Wyniki wracają w kolejności listy.
+ */
+export async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 /** Usuwa powtórzenia z listy tekstów, nie zwracając uwagi na wielkość liter. */
@@ -114,62 +172,85 @@ function uniqueTexts(items: string[]): string[] {
 }
 
 /**
- * Łączy wyniki fragmentów w jedną listę podmiotów, kwot i dat.
+ * Łączy wyniki fragmentów w jedną listę podmiotów, kwot, dat i rozbieżności.
  * Robi to kod, a nie model: scalanie list to zadanie mechaniczne, w którym model
  * mógłby coś zgubić albo dopisać.
+ * Kwot i dat nie odsiewamy: fragmenty obejmują różne strony, więc ta sama kwota w dwóch
+ * wpisach to dwa różne miejsca dokumentu (np. dwa etapy w tej samej cenie).
+ * Dokładne powtórzenia (ten sam cytat na tej samej stronie) usuwa potem przeglądarka.
  */
 export function mergeChunks(
   chunks: ChunkResponse[],
-): Pick<ModelResponse, 'entities' | 'amounts' | 'dates' | 'aiInstructionPages'> {
-  const amountKeys = new Set<string>();
-  const dateKeys = new Set<string>();
+): Pick<ModelResponse, 'entities' | 'amounts' | 'dates' | 'discrepancies' | 'aiInstructionPages'> {
   return {
     entities: {
       organizations: uniqueTexts(chunks.flatMap((chunk) => chunk.entities.organizations)),
       people: uniqueTexts(chunks.flatMap((chunk) => chunk.entities.people)),
     },
-    // Ta sama kwota na tej samej stronie w dwóch fragmentach to powtórzenie.
-    amounts: chunks
-      .flatMap((chunk) => chunk.amounts)
-      .filter((amount) => {
-        const key = `${amount.value}|${amount.currency}|${amount.sourcePage}`;
-        if (amountKeys.has(key)) return false;
-        amountKeys.add(key);
-        return true;
-      }),
-    dates: chunks
-      .flatMap((chunk) => chunk.dates)
-      .filter((date) => {
-        const key = `${date.date}|${date.sourcePage}`;
-        if (dateKeys.has(key)) return false;
-        dateKeys.add(key);
-        return true;
-      }),
+    amounts: chunks.flatMap((chunk) => chunk.amounts),
+    dates: chunks.flatMap((chunk) => chunk.dates),
+    // Gdy żaden fragment nie dostał odpowiedzi o rozbieżnościach, lista jest "niesprawdzona".
+    discrepancies: chunks.some((chunk) => chunk.discrepancies)
+      ? chunks.flatMap((chunk) => chunk.discrepancies ?? [])
+      : null,
     aiInstructionPages: [...new Set(chunks.flatMap((chunk) => chunk.aiInstructionPages ?? []))],
   };
 }
 
 /**
- * Analizuje jeden kawałek tekstu (cały krótki dokument albo fragment długiego)
- * dwoma pytaniami zadanymi równocześnie:
- *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują),
- *  - kwoty i daty, bez namysłu, ale z obowiązkowym cytatem z dokumentu.
- * Czeka się tylko na dłuższą z dwóch odpowiedzi. Zmierzone na 12-stronicowej umowie:
- * ok. 7 s zamiast 25–30 s przy jednym pytaniu, bez błędnych wartości.
+ * Wybiera rozbieżności z listy par porównanych przez model.
+ * Pary ocenione jako zgodne ("same") albo dotyczące różnych rzeczy odpadają.
  */
-async function analyzePart<D extends { aiInstructionPages?: number[] }>(
+export function toDiscrepancies(checks: Checks): ReportedDiscrepancy[] {
+  return checks.flatMap((item) => {
+    const kind = DISCREPANCY_KINDS.find((known) => known === item.relation);
+    // Opis jest obowiązkowy w wyniku. Gdy model go pominął, zostaje nazwa porównywanej rzeczy.
+    const description = item.description?.trim() || item.subject?.trim();
+    return kind && description ? [{ kind, description, sources: [item.first, item.second] }] : [];
+  });
+}
+
+/**
+ * Analizuje jeden kawałek tekstu (cały krótki dokument albo fragment długiego)
+ * trzema pytaniami zadanymi równocześnie:
+ *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują),
+ *  - kwoty i daty, bez namysłu, ale z obowiązkowym cytatem z dokumentu,
+ *  - rozbieżności w treści, bez namysłu, ale z krótkim sprawdzeniem zapisanym przy każdej parze.
+ * Czeka się na najdłuższą odpowiedź, a nie na sumę. Zmierzone na 12-stronicowej umowie:
+ * ok. 7–10 s zamiast 25–30 s przy jednym pytaniu, bez błędnych wartości.
+ */
+async function analyzePart<D extends { language: string; aiInstructionPages?: number[] }>(
   pages: PageText[],
   descriptionSchema: z.ZodType<D>,
   fragment: boolean,
   ask: Ask,
 ) {
-  const [description, numbers] = await Promise.all([
+  // Pytanie o rozbieżności to dodatek: jego błąd albo spóźnienie nie może zepsuć analizy,
+  // więc zamieniamy je na "nie sprawdzono" (null).
+  const discrepancyAnswer = askForJson(ChecksSchema, buildDiscrepancyMessages(pages), ask, false)
+    .then((answer) => toDiscrepancies(answer.checks))
+    .catch(() => null);
+  const tooLate = new Promise<null>((resolve) => setTimeout(resolve, DISCREPANCY_WAIT_MS, null));
+  const [description, firstNumbers] = await Promise.all([
     askForJson(descriptionSchema, buildDescriptionMessages(pages, fragment), ask, true),
     askForJson(NumbersSchema, buildNumbersMessages(pages), ask, false),
   ]);
+  // Pytanie o liczby samo ustala język dokumentu. Gdy wyszedł mu inny niż pytaniu o opis
+  // (które odpowiada z namysłem), prosimy raz o przepisanie opisów kwot i dat w tym języku.
+  // W zwykłym przebiegu oba języki są zgodne i to dopytanie się nie odbywa.
+  const numbers =
+    firstNumbers.language && firstNumbers.language !== description.language
+      ? await askForJson(
+          NumbersSchema,
+          buildLanguageFixMessages(pages, JSON.stringify(firstNumbers), description.language),
+          ask,
+          false,
+        )
+      : firstNumbers;
   return {
-    ...description,
     ...numbers,
+    ...description,
+    discrepancies: await Promise.race([discrepancyAnswer, tooLate]),
     // Tekst skierowany do AI mogło zauważyć każde z dwóch pytań: łączymy obie listy stron.
     aiInstructionPages: [
       ...new Set([
@@ -195,8 +276,8 @@ export async function analyzePages(
   }
 
   const chunks = splitIntoChunks(pages, CHUNK_CHARS);
-  const partial: ChunkResponse[] = await Promise.all(
-    chunks.map((chunk) => analyzePart(chunk, ChunkDescriptionSchema, true, ask)),
+  const partial: ChunkResponse[] = await mapLimit(chunks, CHUNK_CONCURRENCY, (chunk) =>
+    analyzePart(chunk, ChunkDescriptionSchema, true, ask),
   );
   // Do końcowego kroku idą tylko streszczenia fragmentów, bez długich list kwot i dat.
   const overview = await askForJson(

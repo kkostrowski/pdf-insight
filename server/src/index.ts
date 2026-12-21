@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { MAX_TEXT_CHARS, MIN_TEXT_CHARS } from '../../shared/limits';
+import { hasEnoughContent, MAX_TEXT_CHARS } from '../../shared/limits';
 import { AnalyzeRequestSchema, OcrRequestSchema } from '../../shared/schema';
 import { analyzePages } from './analyze';
 import { config } from './config';
@@ -44,13 +44,16 @@ function waitText(seconds: number): string {
 }
 
 /** /ocr: przyjmuje obrazy stron, zwraca rozpoznany tekst z układem każdej strony. */
-async function handleOcr(req: IncomingMessage): Promise<{ body: unknown; info: object }> {
+async function handleOcr(
+  req: IncomingMessage,
+  gone: AbortSignal,
+): Promise<{ body: unknown; info: object }> {
   const parsed = OcrRequestSchema.safeParse(await readJsonBody(req, config.maxOcrBodyBytes));
   if (!parsed.success) {
     throw new HttpError(400, 'INVALID_REQUEST', 'Nieprawidłowe dane stron do rozpoznania.');
   }
   const results = await Promise.all(
-    parsed.data.pages.map(async ({ page, image }) => ({ page, ...(await ocrPage(image)) })),
+    parsed.data.pages.map(async ({ page, image }) => ({ page, ...(await ocrPage(image, gone)) })),
   );
   return {
     body: { pages: results.map(({ page, ok, blocks }) => ({ page, ok, blocks })) },
@@ -63,7 +66,10 @@ async function handleOcr(req: IncomingMessage): Promise<{ body: unknown; info: o
 }
 
 /** /analyze: przyjmuje tekst stron, zwraca sprawdzony wynik modelu AI. */
-async function handleAnalyze(req: IncomingMessage): Promise<{ body: unknown; info: object }> {
+async function handleAnalyze(
+  req: IncomingMessage,
+  gone: AbortSignal,
+): Promise<{ body: unknown; info: object }> {
   const parsed = AnalyzeRequestSchema.safeParse(
     await readJsonBody(req, config.maxAnalyzeBodyBytes),
   );
@@ -75,10 +81,12 @@ async function handleAnalyze(req: IncomingMessage): Promise<{ body: unknown; inf
   if (chars > MAX_TEXT_CHARS) {
     throw new HttpError(413, 'TOO_LARGE', 'Dokument zawiera za dużo tekstu do analizy.');
   }
-  if (chars < MIN_TEXT_CHARS) {
+  if (!hasEnoughContent(pages.map((page) => page.text).join(' '))) {
     throw new HttpError(422, 'TOO_SHORT', 'W dokumencie jest za mało treści do analizy.');
   }
-  const { result, chunks } = await analyzePages(pages);
+  const { result, chunks } = await analyzePages(pages, (messages, reasoning) =>
+    llmProvider.completeJson(messages, reasoning, gone),
+  );
   return {
     body: { model: llmProvider.model, chunks, result },
     info: { pages: pages.length, chars, chunks },
@@ -94,6 +102,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   let status = 200;
   let code = 'OK';
   let info: object = {};
+  // Gdy klient zamknie połączenie przed odpowiedzią (anulował analizę), przerywamy
+  // rozpoczęte wywołania usług AI, żeby nie płacić za wynik, którego nikt nie odbierze.
+  const gone = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) gone.abort();
+  });
 
   try {
     // Przeglądarka przed właściwym żądaniem pyta metodą OPTIONS, czy wolno jej je wysłać.
@@ -125,7 +139,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       );
     }
 
-    const outcome = path === '/ocr' ? await handleOcr(req) : await handleAnalyze(req);
+    const outcome =
+      path === '/ocr' ? await handleOcr(req, gone.signal) : await handleAnalyze(req, gone.signal);
     info = outcome.info;
     sendJson(res, 200, outcome.body, cors);
   } catch (error) {

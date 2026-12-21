@@ -1,4 +1,4 @@
-import type { PageSource } from '../../shared/schema';
+import type { OcrBlock, PageSource } from '../../shared/schema';
 
 /**
  * Jeden kawałek tekstu odczytany z PDF (zwykle słowo lub kilka słów).
@@ -11,6 +11,10 @@ export interface NativePiece {
   y: number;
   /** Czy po tym kawałku kończy się wiersz. */
   eol: boolean;
+  /** Prostokąt kawałka [x1, y1, x2, y2] w tej samej skali. Służy do sprawdzenia, czy widać tam druk. */
+  box?: [number, number, number, number];
+  /** Prawda, gdy w miejscu kawałka obraz strony jest pusty: tekst jest w pliku, ale go nie widać. */
+  invisible?: boolean;
 }
 
 /** Tekst jednej strony odczytany wprost z pliku PDF. */
@@ -19,14 +23,23 @@ export interface NativePage {
   pieces: NativePiece[];
 }
 
+/**
+ * Odczyt OCR jednej strony: lista bloków (pusta, gdy OCR nic nie zobaczył),
+ * 'failed' (usługa zawiodła) albo 'skipped' (strony celowo nie wysłano).
+ */
+export type OcrRead = OcrBlock[] | 'failed' | 'skipped';
+
 /** Strona po połączeniu tekstu z PDF z odczytem obrazu (OCR). */
 export interface MergedPage {
   page: number;
   /** Tekst, który idzie do modelu AI. */
   text: string;
   source: PageSource;
-  /** Czy stronę udało się porównać z obrazem. */
-  compared: boolean;
+  /**
+   * Czy stronę porównano z odczytem obrazu: 'compared' = tak, 'failed' = OCR zawiódł,
+   * 'skipped' = strony nie wysłano do OCR (limit stron w długim dokumencie).
+   */
+  check: 'compared' | 'failed' | 'skipped';
   /** Ile wierszy tekstu było w pliku, ale nie widać ich na stronie (pominięte). */
   hiddenLines: number;
   /** Opis różnicy w liczbach między tekstem a obrazem albo null, gdy są zgodne. */

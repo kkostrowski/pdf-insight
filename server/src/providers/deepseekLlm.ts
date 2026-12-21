@@ -17,7 +17,7 @@ export const deepseekLlm: LlmProvider = {
    * Prosimy o "tryb JSON", ale to tylko obietnica poprawnej składni: kształt danych
    * i tak sprawdza wspólny kod (Zod) po odebraniu odpowiedzi.
    */
-  async completeJson(messages, reasoning) {
+  async completeJson(messages, reasoning, signal) {
     // Namysł włączamy tylko tam, gdzie wywołujący o to prosi; jego siłę ustawia LLM_EFFORT
     // ("none" wyłącza go całkowicie).
     const thinking =
@@ -40,7 +40,11 @@ export const deepseekLlm: LlmProvider = {
           max_tokens: 16_000,
           ...thinking,
         }),
-        signal: AbortSignal.timeout(config.llmTimeoutMs),
+        // Przerywamy po limicie czasu albo gdy klient zrezygnował (nie płacimy za zbędną odpowiedź).
+        signal: AbortSignal.any([
+          AbortSignal.timeout(config.llmTimeoutMs),
+          ...(signal ? [signal] : []),
+        ]),
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'TimeoutError') {

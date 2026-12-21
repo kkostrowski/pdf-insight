@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Analysis } from '../../shared/schema';
+import type { Analysis, Discrepancy } from '../../shared/schema';
 import { downloadJson, formatAmount, formatDate, formatSource, toJsonText } from '../lib/format';
 
 interface Props {
   analysis: Analysis;
   onReset: () => void;
+  /** Ponowna analiza tego samego pliku albo null, gdy pliku już nie ma (wynik z historii). */
+  onRetry: (() => void) | null;
 }
+
+/** Polskie nazwy rodzajów rozbieżności. */
+const DISCREPANCY_LABELS: Record<Discrepancy['kind'], string> = {
+  conflict: 'Sprzeczność',
+  amendment: 'Zmiana warunków',
+  approximation: 'Przybliżenie',
+  reading_error: 'Możliwy błąd odczytu',
+};
 
 /** Znacznik przy wartości, której kod nie odnalazł na wskazanej stronie dokumentu. */
 function Unverified() {
@@ -17,10 +27,13 @@ function Unverified() {
  * i pobranie pliku. Wszystko jest wypisywane jako zwykły tekst. React sam zabezpiecza
  * znaki specjalne, więc treść z PDF nie może wstrzyknąć kodu HTML na stronę.
  */
-export function ResultView({ analysis, onReset }: Props) {
-  const { document: doc, findings } = analysis;
+export function ResultView({ analysis, onReset, onRetry }: Props) {
+  const { document: doc, findings, meta } = analysis;
   const heading = useRef<HTMLHeadingElement>(null);
-  const [copied, setCopied] = useState(false);
+  const jsonBox = useRef<HTMLPreElement>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  // Części dokumentu nie udało się odczytać lub porównać z obrazem: wtedy warto spróbować ponownie.
+  const incomplete = meta.pagesOcrFailed.length > 0 || meta.pagesUnreadable.length > 0;
   const json = toJsonText(analysis);
   const warnings = findings.filter((finding) => finding.severity === 'warning');
   const notes = findings.filter((finding) => finding.severity === 'info');
@@ -31,14 +44,19 @@ export function ResultView({ analysis, onReset }: Props) {
     heading.current?.focus();
   }, [analysis]);
 
-  /** Kopiuje JSON do schowka i na chwilę pokazuje potwierdzenie. */
+  /**
+   * Kopiuje JSON do schowka i na chwilę pokazuje potwierdzenie.
+   * Przeglądarka może odmówić dostępu do schowka: wtedy zaznaczamy cały podgląd,
+   * żeby wystarczyło wcisnąć Ctrl+C, i mówimy o tym użytkownikowi.
+   */
   async function copyJson() {
     try {
       await navigator.clipboard.writeText(json);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopyState('copied');
+      setTimeout(() => setCopyState('idle'), 2000);
     } catch {
-      setCopied(false);
+      if (jsonBox.current) window.getSelection()?.selectAllChildren(jsonBox.current);
+      setCopyState('failed');
     }
   }
 
@@ -87,6 +105,13 @@ export function ResultView({ analysis, onReset }: Props) {
               </li>
             ))}
           </ul>
+          {incomplete && onRetry && (
+            <div className="actions">
+              <button type="button" className="button primary" onClick={onRetry}>
+                Ponów analizę tego pliku
+              </button>
+            </div>
+          )}
         </section>
       )}
 
@@ -100,6 +125,32 @@ export function ResultView({ analysis, onReset }: Props) {
           ))}
         </ul>
       </section>
+
+      {analysis.discrepancies.length > 0 && (
+        <section className="card" aria-labelledby="discrepancies-title">
+          <h2 id="discrepancies-title">Rozbieżności w treści</h2>
+          <p className="muted small">
+            Miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis
+            zmienia wcześniejszy. Listę wskazał model AI i może być niepełna. Każdy cytat został
+            odnaleziony na podanej stronie.
+          </p>
+          <ul className="findings">
+            {analysis.discrepancies.map((item) => (
+              <li key={item.kind + item.description} className="finding">
+                <strong>{DISCREPANCY_LABELS[item.kind]}.</strong> {item.description}
+                <ul className="sources">
+                  {item.sources.map((source) => (
+                    <li key={`${source.page}-${source.quote}`}>
+                      <span className="muted small">s. {source.page}: </span>
+                      <span className="quote inline">„{source.quote}”</span>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="card" aria-labelledby="amounts-title">
         <h2 id="amounts-title">Kwoty</h2>
@@ -200,11 +251,17 @@ export function ResultView({ analysis, onReset }: Props) {
         <div className="section-head">
           <h2 id="json-title">Podgląd JSON</h2>
           <button type="button" className="button ghost" onClick={() => void copyJson()}>
-            {copied ? 'Skopiowano' : 'Kopiuj'}
+            {copyState === 'copied' ? 'Skopiowano' : 'Kopiuj'}
           </button>
         </div>
+        {copyState === 'failed' && (
+          <p className="small" role="status">
+            Przeglądarka nie pozwoliła skopiować automatycznie. Podgląd został zaznaczony: wciśnij
+            Ctrl+C (na Macu ⌘+C) albo użyj przycisku „Pobierz JSON”.
+          </p>
+        )}
         {/* tabIndex pozwala przewijać podgląd strzałkami na klawiaturze */}
-        <pre className="json" tabIndex={0} aria-label="Wynik analizy w formacie JSON">
+        <pre className="json" ref={jsonBox} tabIndex={0} aria-label="Wynik analizy w formacie JSON">
           {json}
         </pre>
         <p className="muted small">
