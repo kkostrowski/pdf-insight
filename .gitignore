@@ -1,0 +1,21 @@
+# biblioteki i wyniki budowania
+node_modules
+dist
+server/dist
+coverage
+
+# sekrety: prawdziwe pliki .env nigdy nie trafiają do repozytorium
+.env
+.env.*
+!.env.example
+*.local
+
+# pliki edytora i systemu
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# prywatne materiały i dokumenty testowe
+materials
+*.pdf
