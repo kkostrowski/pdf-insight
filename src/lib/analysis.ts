@@ -197,7 +197,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
 
   const checked = AnalysisSchema.safeParse(candidate);
   if (!checked.success) {
-    throw new AppError('Wynik analizy nie przeszedł kontroli poprawności. Spróbuj ponownie.');
+    throw new AppError('Wynik analizy nie przeszedł kontroli poprawności. Spróbuj ponownie.', true);
   }
   return checked.data;
 }

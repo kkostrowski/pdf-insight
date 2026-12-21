@@ -11,7 +11,7 @@ export async function validatePdfFile(file: File): Promise<string | null> {
   if (file.size === 0) return 'Plik jest pusty.';
   if (file.size > MAX_FILE_BYTES) {
     const megabytes = (file.size / 1024 / 1024).toFixed(1).replace('.', ',');
-    return `Plik ma ${megabytes} MB. Największy dozwolony rozmiar to 10 MB.`;
+    return `Plik jest za duży (${megabytes} MB). Największy dozwolony rozmiar to 10 MB.`;
   }
 
   // Rozszerzenie można zmienić ręcznie, więc patrzymy też na początek pliku:

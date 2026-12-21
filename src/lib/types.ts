@@ -34,4 +34,15 @@ export interface MergedPage {
 }
 
 /** Błąd z komunikatem po polsku, gotowym do pokazania użytkownikowi. */
-export class AppError extends Error {}
+export class AppError extends Error {
+  /**
+   * Czy ponowna próba z tym samym plikiem ma sens. Dla wad samego pliku (hasło, uszkodzenie,
+   * za mało tekstu) nie ma, więc ekran błędu nie pokazuje wtedy przycisku "Spróbuj ponownie".
+   */
+  constructor(
+    message: string,
+    readonly retryable = false,
+  ) {
+    super(message);
+  }
+}

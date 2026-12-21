@@ -67,7 +67,8 @@ export default function App() {
       setView({
         kind: 'error',
         message: known ? error.message : 'Wystąpił nieoczekiwany błąd. Spróbuj ponownie.',
-        file,
+        // Przycisk ponowienia tylko wtedy, gdy ponowna próba może coś zmienić.
+        file: error instanceof AppError && !error.retryable ? null : file,
       });
     }
   }, []);
