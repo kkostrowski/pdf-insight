@@ -387,6 +387,9 @@ describe('analyzePages', () => {
     expect(result.amounts).toHaveLength(3);
     // Każdy fragment był sprawdzany osobno, więc zakres kontroli obejmuje trzy części.
     expect(result.consistency).toMatchObject({ parts: 3, pairsAnswered: 3, deadlinesAnswered: 3 });
+    // Fragmenty opisujemy bez namysłu (liczy się czas), namysł dostaje tylko końcowe podsumowanie.
+    const withReasoning = model.asked.filter((_, index) => model.reasoning[index]);
+    expect(withReasoning).toEqual(['overview']);
   });
 
   it('gdy pytanie o liczby przyjęło inny język niż opis, prosi raz o poprawienie opisów', async () => {

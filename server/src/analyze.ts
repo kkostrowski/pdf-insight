@@ -260,7 +260,9 @@ export function toDeadlines(items: unknown[]): Deadline[] {
 /**
  * Analizuje jeden kawałek tekstu (cały krótki dokument albo fragment długiego)
  * czterema pytaniami zadanymi równocześnie:
- *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują),
+ *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują); fragment długiego
+ *    dokumentu bez namysłu, bo jego opis jest tylko materiałem dla końcowego podsumowania,
+ *    które namysł dostaje (zmierzone na 60 stronach: 3 s zamiast 7–12 s na fragment),
  *  - kwoty i daty, bez namysłu, ale z obowiązkowym cytatem z dokumentu,
  *  - rozbieżności w treści, bez namysłu, ale z krótkim sprawdzeniem zapisanym przy każdej parze,
  *  - terminy podane regułą i datą, bez namysłu (model wskazuje fragmenty, liczy przeglądarka).
@@ -285,7 +287,7 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
     .then((answer) => toDeadlines(answer.deadlines))
     .catch(() => 'failed' as const);
   const [description, firstNumbers] = await Promise.all([
-    askForJson(descriptionSchema, buildDescriptionMessages(pages, fragment), ask, true),
+    askForJson(descriptionSchema, buildDescriptionMessages(pages, fragment), ask, !fragment),
     askForJson(NumbersAnswerSchema, buildNumbersMessages(pages), ask, false),
   ]);
   // Pytanie o liczby samo ustala język dokumentu. Gdy wyszedł mu inny niż pytaniu o opis
