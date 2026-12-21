@@ -87,15 +87,15 @@ Check whether the document agrees with itself. Go through the facts that the doc
 RULES
 - subject: the one fact both passages are about, in a few words. Write it before you judge.
 - first, second: each with its page number and a "quote" copied exactly from that page: one continuous passage of at most 12 words that contains the value in question.
-- check: one short sentence that works it out before you judge: what the first passage implies and what the second implies. Count the listed items, apply a deadline rule to its starting date, compare the numbers digit by digit.
+- check: one short sentence that works it out before you judge: what the first passage implies and what the second implies. Apply a deadline rule to its starting date, compare the numbers digit by digit. When you count listed items, write the items out one by one and then their number.
 - relation, decided only after writing the check:
   "same": both passages say the same thing (also when worded differently, e.g. net and gross of the same price, or a number and the same number in words).
   "different_subject": the passages are about different things (two different fees, two different deadlines, a rule and its stated exception). This is not a discrepancy.
   "conflict": same fact, and the two passages cannot both be right.
   "amendment": a later part such as an annex or a correction deliberately changes an earlier term.
-  "approximation": one passage rounds a value that another passage states exactly.
+  "approximation": one passage gives a rounded figure for a value that another passage states more precisely (for example "about a third" against 31.4%).
   "reading_error": the difference is most likely a misread character on a page with source "image".
-- description: one or two sentences in the language of the document that name both statements as the document words them and say what differs. Keep the result of your check out of it: no date, sum or count that the document itself does not state. Empty string for "same" and "different_subject".
+- description: required for "conflict", "amendment", "approximation" and "reading_error": one or two sentences in the language of the document that name both statements as the document words them and say what differs. Keep the result of your check out of it: no date, sum or count that the document itself does not state. For "same" and "different_subject" use an empty string.
 - Most pairs in a careful document are "same". Do not force a discrepancy. Do not decide which passage is right, give no legal opinion, and never present a value or a deadline that you worked out yourself as a fact of the document.`;
 
 /** Dopisek dla fragmentu długiego dokumentu (F-08): model widzi tylko część całości. */

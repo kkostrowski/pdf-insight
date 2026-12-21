@@ -131,8 +131,9 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
           <h2 id="discrepancies-title">Rozbieżności w treści</h2>
           <p className="muted small">
             Miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis
-            zmienia wcześniejszy. Listę wskazał model AI i może być niepełna. Każdy cytat został
-            odnaleziony na podanej stronie.
+            zmienia wcześniejszy. Listę wskazał model AI: może być niepełna, a ocena może być
+            błędna. Każdy cytat został odnaleziony na podanej stronie, więc pozycję można sprawdzić
+            w dokumencie.
           </p>
           <ul className="findings">
             {analysis.discrepancies.map((item) => (

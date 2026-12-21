@@ -84,12 +84,21 @@ async function handleAnalyze(
   if (!hasEnoughContent(pages.map((page) => page.text).join(' '))) {
     throw new HttpError(422, 'TOO_SHORT', 'W dokumencie jest za mało treści do analizy.');
   }
-  const { result, chunks } = await analyzePages(pages, (messages, reasoning) =>
-    llmProvider.completeJson(messages, reasoning, gone),
-  );
+  // Liczymy pytania do modelu: zwykły dokument to 3, każde ponad to ponowienie po złej odpowiedzi.
+  let calls = 0;
+  const { result, chunks } = await analyzePages(pages, (messages, reasoning) => {
+    calls++;
+    return llmProvider.completeJson(messages, reasoning, gone);
+  });
   return {
     body: { model: llmProvider.model, chunks, result },
-    info: { pages: pages.length, chars, chunks },
+    info: {
+      pages: pages.length,
+      chars,
+      chunks,
+      calls,
+      discrepancies: result.discrepancies?.length,
+    },
   };
 }
 
