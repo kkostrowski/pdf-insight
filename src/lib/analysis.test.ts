@@ -126,7 +126,7 @@ describe('buildAnalysis', () => {
     ]);
   });
 
-  it('pomija procent wpisany przez model na listę kwot, ale zostawia kwotę z procentem obok', () => {
+  it('pomija procent i zero bez pokrycia wpisane na listę kwot, ale zostawia kwotę z procentem obok', () => {
     const page: MergedPage = {
       ...pages[0],
       text: 'Zaliczka wynosi 30% wynagrodzenia. Kara: 2% wartości, nie więcej niż 30 PLN dziennie.',
@@ -147,7 +147,14 @@ describe('buildAnalysis', () => {
         sourcePage: 1,
       },
     ];
-    const result = build({ amounts, dates: [], date: null }, [page]);
+    const zero = {
+      quote: 'Zaliczka wynosi 30% wynagrodzenia',
+      value: 0,
+      currency: 'PLN',
+      context: 'zero',
+      sourcePage: 1,
+    };
+    const result = build({ amounts: [...amounts, zero], dates: [], date: null }, [page]);
     expect(result.amounts.map((amount) => amount.context)).toEqual(['limit kary']);
     expect(result.amounts[0].verified).toBe(true);
     expect(result.findings.some((item) => item.type === 'omitted_values')).toBe(true);
