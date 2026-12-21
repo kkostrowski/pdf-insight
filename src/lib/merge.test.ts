@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import type { OcrBlock } from '../../shared/schema';
+import { chooseOcrPages, digitDiff, mergePage } from './merge';
+import type { NativePage, NativePiece } from './types';
+
+/** Blok OCR we wspólnym formacie aplikacji: rodzaj, prostokąt i tekst. */
+const block = (type: OcrBlock['type'], box: OcrBlock['box'], text: string): OcrBlock => ({
+  type,
+  box,
+  text,
+});
+
+/** Kawałek tekstu z PDF w punkcie (x, y). */
+const piece = (str: string, x: number, y: number, eol = false): NativePiece => ({ str, x, y, eol });
+
+const page = (pieces: NativePiece[]): NativePage => ({ page: 1, pieces });
+
+describe('mergePage', () => {
+  it('układa tekst z PDF w kolejności bloków OCR (kolumny) i zachowuje całe słowa', () => {
+    // pdf.js podał najpierw prawą kolumnę, potem lewą; OCR zna właściwą kolejność czytania.
+    const native = page([
+      piece('Prawa kolumna', 700, 300, true),
+      piece('Za', 150, 300),
+      piece('łą', 175, 300),
+      piece('cznik lewy', 220, 300, true),
+    ]);
+    const ocr = [
+      block('text', [100, 280, 450, 320], 'Załącznik lewy'),
+      block('text', [550, 280, 900, 320], 'Prawa kolumna'),
+    ];
+    const merged = mergePage(native, ocr);
+    expect(merged.text).toBe('Załącznik lewy\nPrawa kolumna');
+    expect(merged.source).toBe('text');
+    expect(merged.compared).toBe(true);
+    expect(merged.hiddenLines).toBe(0);
+  });
+
+  it('pomija tekst, którego nie ma ani w żadnym bloku, ani w odczycie obrazu', () => {
+    const native = page([
+      piece('Widoczny akapit umowy.', 300, 100, true),
+      piece('tekst zapisany w pliku ale niewidoczny', 300, 500, true),
+    ]);
+    const merged = mergePage(native, [
+      block('text', [100, 80, 600, 120], 'Widoczny akapit umowy.'),
+    ]);
+    expect(merged.text).toBe('Widoczny akapit umowy.');
+    expect(merged.hiddenLines).toBe(1);
+  });
+
+  it('nie wycina widocznego tekstu tylko dlatego, że leży poza prostokątami OCR', () => {
+    // Drobny przypis: OCR odczytał jego słowa, ale prostokąt wypadł obok.
+    const native = page([
+      piece('Cena promocyjna wynosi 1 PLN.', 300, 100, true),
+      piece('Przypis: oferta ważna do końca roku', 300, 950, true),
+    ]);
+    const ocr = [
+      block('text', [100, 80, 600, 120], 'Cena promocyjna wynosi 1 PLN.'),
+      block('footnote', [100, 800, 600, 830], 'Przypis: oferta ważna do końca roku'),
+    ];
+    const merged = mergePage(native, ocr);
+    expect(merged.hiddenLines).toBe(0);
+    expect(merged.text).toContain('1 PLN');
+    expect(merged.text).toContain('Przypis: oferta ważna do końca roku');
+  });
+
+  it('dla skanu bez tekstu w pliku bierze treść z OCR', () => {
+    const merged = mergePage(page([]), [
+      block('title', [100, 50, 500, 80], 'ANEKS NR 1'),
+      block('text', [100, 100, 900, 200], 'Abonament 9 400,00 PLN netto.'),
+    ]);
+    expect(merged.source).toBe('image');
+    expect(merged.text).toBe('## ANEKS NR 1\nAbonament 9 400,00 PLN netto.');
+  });
+
+  it('oznacza stronę z tekstem i skanem jako mieszaną', () => {
+    const native = page([piece('Stopka tekstowa', 500, 960, true)]);
+    const ocr = [
+      block('text', [100, 100, 900, 200], 'Treść zeskanowana'),
+      block('footer', [300, 940, 700, 980], 'Stopka tekstowa'),
+    ];
+    const merged = mergePage(native, ocr);
+    expect(merged.source).toBe('mixed');
+    expect(merged.text).toBe('Treść zeskanowana\n[page footer] Stopka tekstowa');
+  });
+
+  it('nie powtarza treści bloku-pojemnika, gdy tekst trafił do bloków w środku', () => {
+    const native = page([piece('Punkt pierwszy', 300, 150, true)]);
+    const ocr = [
+      block('list', [90, 100, 900, 400], 'Punkt pierwszy'),
+      block('text', [100, 130, 600, 170], 'Punkt pierwszy'),
+    ];
+    expect(mergePage(native, ocr).text).toBe('Punkt pierwszy');
+  });
+
+  it('zgłasza różnicę jednej cyfry między tekstem a obrazem', () => {
+    const native = page([piece('Wynagrodzenie 148 200,00 zł', 300, 100, true)]);
+    const merged = mergePage(native, [
+      block('text', [100, 80, 600, 120], 'Wynagrodzenie 148 300,00 zł'),
+    ]);
+    expect(merged.numberDiff).toContain('200');
+    expect(merged.numberDiff).toContain('300');
+  });
+
+  it('bez OCR zwraca tekst z PDF i zaznacza brak porównania', () => {
+    const merged = mergePage(page([piece('Sam tekst', 100, 100, true)]), null);
+    expect(merged).toMatchObject({ text: 'Sam tekst', source: 'text', compared: false });
+  });
+
+  it('strona bez tekstu i bez OCR jest pusta (nieodczytana)', () => {
+    expect(mergePage(page([]), null).text).toBe('');
+  });
+});
+
+describe('digitDiff', () => {
+  it('nie zgłasza odnośnika przypisu zapisanego przez OCR w indeksie górnym', () => {
+    expect(
+      digitDiff(
+        'kolejnych miesiącach1.\n1 Dostępność od 97%',
+        'kolejnych miesiącach¹.\n1 Dostępność od 97%',
+      ),
+    ).toBeNull();
+  });
+
+  it('uznaje za zgodne te same liczby w innym układzie odstępów', () => {
+    expect(digitDiff('317\n400,00 zł', '317 400,00 zł')).toBeNull();
+  });
+});
+
+describe('chooseOcrPages', () => {
+  const textPage = (n: number): NativePage => ({ page: n, pieces: [piece('tekst', 1, 1)] });
+  const scanPage = (n: number): NativePage => ({ page: n, pieces: [] });
+
+  it('bierze wszystkie strony, gdy mieszczą się w limicie', () => {
+    expect(chooseOcrPages([textPage(1), scanPage(2)], 5)).toEqual([1, 2]);
+  });
+
+  it('przy długim dokumencie zaczyna od skanów', () => {
+    const pages = [textPage(1), textPage(2), textPage(3), scanPage(4), textPage(5)];
+    expect(chooseOcrPages(pages, 3)).toEqual([1, 2, 4]);
+  });
+});
