@@ -63,40 +63,61 @@ function flatten(text: string): string {
  * całość, "5 600", "600 100" i pojedyncze grupy. W wierszu tabeli sąsiednie komórki
  * ("5 600" sztuk i "100" procent) wyglądają jak jedna liczba i nie da się tego odróżnić.
  * Dzielimy tylko na granicach grup: 6320 nie "znajdzie się" w zapisie "163 200".
+ * "offset" to miejsce ciągu w całym zapisie.
  */
-function groupRuns(raw: string): Array<{ text: string; atEnd: boolean }> {
+function groupRuns(raw: string): Array<{ text: string; offset: number; atEnd: boolean }> {
   const groups = raw.split(' ');
-  const runs: Array<{ text: string; atEnd: boolean }> = [];
+  const runs: Array<{ text: string; offset: number; atEnd: boolean }> = [];
+  let offset = 0;
   for (let from = 0; from < groups.length; from++) {
     for (let to = from; to < groups.length; to++) {
-      runs.push({ text: groups.slice(from, to + 1).join(' '), atEnd: to === groups.length - 1 });
+      runs.push({
+        text: groups.slice(from, to + 1).join(' '),
+        offset,
+        atEnd: to === groups.length - 1,
+      });
     }
+    offset += groups[from].length + 1;
   }
   return runs;
 }
 
+/** Jedno wystąpienie liczby w tekście: jej możliwe wartości i miejsce (początek, koniec). */
+interface NumberSpan {
+  values: number[];
+  start: number;
+  end: number;
+}
+
 /**
- * Czyta z tekstu wszystkie liczby w zapisie polskim i angielskim.
- * Obsługuje "148 200,00" (spacje co trzy cyfry), "1,250.00", liczby rozbite między wiersze
- * ("317" na końcu wiersza i "400,00" na początku następnego) oraz mnożniki ("3,6 mln").
+ * Czyta z ujednoliconego tekstu wszystkie liczby w zapisie polskim i angielskim, razem
+ * z ich położeniem. Obsługuje "148 200,00" (spacje co trzy cyfry), "1,250.00", liczby rozbite
+ * między wiersze ("317" na końcu wiersza i "400,00" na początku następnego) oraz mnożniki
+ * ("3,6 mln").
  */
-export function numberCandidates(text: string): Set<number> {
-  const flat = flatten(text);
-  const found = new Set<number>();
+function numberSpans(flat: string): NumberSpan[] {
+  const spans: NumberSpan[] = [];
   const pattern =
     /\d{1,3}(?: \d{3})+(?:[.,]\d+)?|\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?/g;
   for (const match of flat.matchAll(pattern)) {
     const after = flat.slice(match.index + match[0].length, match.index + match[0].length + 12);
     const unit = /^ ?(tys|mln|mld|thousand|million|billion)/i.exec(after);
     for (const run of groupRuns(match[0])) {
-      for (const value of interpretations(run.text)) {
-        found.add(value);
-        // Mnożnik stoi za liczbą, więc dotyczy tylko ciągu sięgającego do jej końca.
-        if (unit && run.atEnd) found.add(value * MULTIPLIERS[unit[1].toLowerCase()]);
+      const values = interpretations(run.text);
+      // Mnożnik stoi za liczbą, więc dotyczy tylko ciągu sięgającego do jej końca.
+      if (unit && run.atEnd) {
+        values.push(...values.map((value) => value * MULTIPLIERS[unit[1].toLowerCase()]));
       }
+      const start = match.index + run.offset;
+      spans.push({ values, start, end: start + run.text.length });
     }
   }
-  return found;
+  return spans;
+}
+
+/** Zbiór wszystkich liczb odczytanych z tekstu (patrz numberSpans). */
+export function numberCandidates(text: string): Set<number> {
+  return new Set(numberSpans(flatten(text)).flatMap((span) => span.values));
 }
 
 /**
@@ -166,18 +187,32 @@ export function dateCandidates(text: string, monthFirst = false): Set<string> {
 
 // ── Cytat i waluta ────────────────────────────────────────────────────────────
 
+/** Miejsce cytatu w tekście strony: pozycje pierwszego i ostatniego znaku (koniec wyłącznie). */
+export interface QuoteMatch {
+  start: number;
+  end: number;
+}
+
 /**
- * Sprowadza tekst do samych słów i liczb rozdzielonych pojedynczą spacją.
- * Dzięki temu cytat da się odnaleźć mimo innego łamania wierszy, interpunkcji czy znaczników
- * układu. Symbole walut (€, $) zostają jako osobne "słowa".
+ * Sprowadza tekst do samych słów i liczb (małymi literami) rozdzielonych pojedynczą spacją
+ * i zapamiętuje, z którego miejsca tekstu pochodzi każdy znak. Dzięki temu cytat da się
+ * odnaleźć mimo innego łamania wierszy czy interpunkcji, a potem wskazać jego dokładne
+ * położenie na stronie. Symbole walut (€, $) zostają jako osobne "słowa".
  */
-function plain(text: string): string {
-  const words = text
-    .normalize('NFKC')
-    .replace(/\p{Sc}/gu, ' $& ')
-    .replace(/[^\p{L}\p{N}\p{Sc}]+/gu, ' ')
-    .trim();
-  return ` ${words} `;
+function wordsOf(text: string): { words: string; at: number[] } {
+  let words = ' ';
+  const at = [0];
+  for (const token of text.matchAll(/[\p{L}\p{N}]+|\p{Sc}/gu)) {
+    const lower = token[0].toLowerCase();
+    // Zamiana na małe litery prawie nigdy nie zmienia długości słowa; gdy zmieni, nadmiarowe
+    // znaki wskazują na ostatnią literę tego słowa.
+    for (let index = 0; index < lower.length; index++) {
+      at.push(token.index + Math.min(index, token[0].length - 1));
+    }
+    words += `${lower} `;
+    at.push(token.index + token[0].length);
+  }
+  return { words, at };
 }
 
 /**
@@ -211,38 +246,96 @@ function indexOfWhole(text: string, needle: string, from: number): number {
 }
 
 /**
- * Szuka cytatu w tekście strony. Zwraca cytat razem z najbliższym otoczeniem (waluta często
- * stoi tuż obok liczby) albo null, gdy cytatu na stronie nie ma.
+ * Szuka wszystkich miejsc, w których cytat stoi w tekście strony. Pusta lista: cytatu nie ma.
  * Model czasem skraca cytat wielokropkiem ("E1 ... 27 675,00 zł"): wtedy każda część musi
  * stać na stronie, w tej samej kolejności i blisko poprzedniej.
+ * Pozycje odnoszą się do tekstu po normalizacji NFKC (patrz textAround i clausesAt).
  */
-export function findQuote(pageText: string, quote: string): string | null {
-  const haystack = plain(pageText);
-  const lower = haystack.toLowerCase();
+export function findQuotes(pageText: string, quote: string): QuoteMatch[] {
+  const { words, at } = wordsOf(pageText.normalize('NFKC'));
   const parts = quote
+    .normalize('NFKC')
     .split(/\.{3,}|…/)
-    .map((part) => plain(part).trim().toLowerCase())
+    .map((part) => wordsOf(part).words.trim())
     .filter(Boolean);
-  if (parts.length === 0) return null;
+  const matches: QuoteMatch[] = [];
+  if (parts.length === 0) return matches;
 
   // Pierwsza część może stać na stronie kilka razy; próbujemy od każdego jej wystąpienia.
   for (
-    let start = indexOfWhole(lower, parts[0], 0);
+    let start = indexOfWhole(words, parts[0], 0);
     start !== -1;
-    start = indexOfWhole(lower, parts[0], start + 1)
+    start = indexOfWhole(words, parts[0], start + 1)
   ) {
     let end = start + parts[0].length;
     const complete = parts.slice(1).every((part) => {
-      const at = indexOfWhole(lower, part, end);
-      if (at === -1 || at - end > MAX_QUOTE_GAP) return false;
-      end = at + part.length;
+      const next = indexOfWhole(words, part, end);
+      if (next === -1 || next - end > MAX_QUOTE_GAP) return false;
+      end = next + part.length;
       return true;
     });
-    if (complete) {
-      return haystack.slice(Math.max(0, start - QUOTE_MARGIN), end + QUOTE_MARGIN);
-    }
+    if (complete) matches.push({ start: at[start], end: at[end - 1] + 1 });
   }
-  return null;
+  return matches;
+}
+
+/** Pierwsze miejsce cytatu na stronie albo null, gdy cytatu na stronie nie ma. */
+export function findQuote(pageText: string, quote: string): QuoteMatch | null {
+  return findQuotes(pageText, quote)[0] ?? null;
+}
+
+/** Cytat razem z najbliższym otoczeniem na stronie (waluta często stoi tuż obok liczby). */
+export function textAround(pageText: string, match: QuoteMatch, margin = QUOTE_MARGIN): string {
+  return pageText.normalize('NFKC').slice(Math.max(0, match.start - margin), match.end + margin);
+}
+
+/** Czy dwa cytaty mówią to samo tymi samymi słowami (jeden zawiera się w drugim). */
+export function sameWording(first: string, second: string): boolean {
+  const a = wordsOf(first.normalize('NFKC')).words;
+  const b = wordsOf(second.normalize('NFKC')).words;
+  return a.includes(b) || b.includes(a);
+}
+
+/** Słowo stojące na stronie tuż przed cytatem i tuż po nim (małymi literami, może być puste). */
+export function wordsBeside(
+  pageText: string,
+  match: QuoteMatch,
+): { before: string; after: string } {
+  const text = pageText.normalize('NFKC').toLowerCase();
+  const before = /([\p{L}\p{N}]+)[^\p{L}\p{N}]*$/u.exec(text.slice(0, match.start));
+  const after = /^[^\p{L}\p{N}]*([\p{L}\p{N}]+)/u.exec(text.slice(match.end));
+  return { before: before?.[1] ?? '', after: after?.[1] ?? '' };
+}
+
+/**
+ * Granice części zdania: średnik, nawias, przecinek ze spacją, kropka przed wielką literą
+ * oraz początek nowego akapitu, punktu albo wiersza tabeli. Koniec wiersza w środku zdania
+ * (następny wiersz zaczyna się małą literą albo liczbą) granicą nie jest.
+ */
+const CLAUSE_BREAK = /[;()]|,\s|\.\s+(?=\p{Lu})|\n(?=[\p{Lu}[#=§„"]|\d+\.\s)/gu;
+
+/** Dzieli tekst strony na części zdania i podaje położenie każdej z nich. */
+export function clausesOf(pageText: string): Array<QuoteMatch & { text: string }> {
+  const text = pageText.normalize('NFKC');
+  const clauses: Array<QuoteMatch & { text: string }> = [];
+  let start = 0;
+  const cuts = [...text.matchAll(CLAUSE_BREAK)].map((cut) => cut.index + cut[0].length);
+  for (const end of [...cuts, text.length]) {
+    if (end > start) clauses.push({ start, end, text: text.slice(start, end) });
+    start = end;
+  }
+  return clauses;
+}
+
+/**
+ * Zwraca części zdania, na które nachodzi cytat. Służy do sprawdzenia, czy dwie informacje
+ * stoją w dokumencie przy sobie: w zdaniu "5 000 zł do 30 czerwca, a od 1 lipca 5 400 zł"
+ * data 30 czerwca należy do pierwszej kwoty, a nie do drugiej.
+ */
+export function clausesAt(pageText: string, match: QuoteMatch): string[] {
+  return clausesOf(pageText)
+    .filter((clause) => clause.end > match.start && clause.start < match.end)
+    .map((clause) => clause.text);
 }
 
 /** Waluty zapisywane znakiem dolara: sam znak "$" nie mówi, o którą z nich chodzi. */
@@ -267,18 +360,79 @@ export function currenciesIn(text: string): Set<string> {
 }
 
 /**
- * Czy waluta podana przez model zgadza się z dokumentem.
- * Patrzymy coraz szerzej: sam cytat, jego najbliższe otoczenie, strona, cały dokument.
- * Rozstrzyga pierwszy zakres, w którym pada jakakolwiek waluta. W cytacie i tuż obok wystarczy,
- * że waluta tam jest. Ze strony i z dokumentu (np. nagłówek tabeli "kwoty w PLN") wolno ją
- * przejąć tylko wtedy, gdy jest tam jedyna: inaczej nie wiadomo, której dotyczy liczba.
+ * Waluty stojące bezpośrednio przy liczbie "value": zaraz za nią ("250 USD", "4,2 mln zł")
+ * albo, gdy za nią waluty nie ma, zaraz przed nią ("USD 250", "$250").
+ * W zapisie "Serwer 250 USD, licencje 1 900 EUR" liczba 250 ma walutę USD, a nie EUR.
  */
-export function currencyAgrees(currency: string, scopes: string[]): boolean {
+export function currenciesBeside(text: string, value: number): Set<string> {
+  const flat = flatten(text);
+  const found = new Set<string>();
+  for (const span of numberSpans(flat)) {
+    if (!span.values.some((candidate) => Math.abs(candidate - value) < 0.005)) continue;
+    const after = /^ ?(?:(?:tys|mln|mld|thousand|million|billion)\.? ?)?(\S+)/i.exec(
+      flat.slice(span.end, span.end + 24),
+    );
+    const before = /(\S+) ?$/.exec(flat.slice(Math.max(0, span.start - 8), span.start));
+    const beside = currenciesIn(after?.[1] ?? '');
+    for (const code of beside.size > 0 ? beside : currenciesIn(before?.[1] ?? '')) found.add(code);
+  }
+  return found;
+}
+
+/**
+ * Czy waluta podana przez model zgadza się z dokumentem dla liczby "value".
+ * Najpierw rozstrzyga waluta stojąca bezpośrednio przy liczbie (w cytacie albo tuż za nim).
+ * Gdy takiej nie ma, patrzymy coraz szerzej: cytat, jego otoczenie, strona, cały dokument
+ * (np. nagłówek "kwoty w PLN"). Rozstrzyga pierwszy zakres, w którym pada jakakolwiek waluta,
+ * i musi tam być jedyna: gdy jest ich kilka, nie wiadomo, której dotyczy liczba.
+ */
+export function currencyAgrees(currency: string, value: number, scopes: string[]): boolean {
   const matches = (code: string) => code === currency || (code === '$' && DOLLARS.has(currency));
-  for (const [index, scope] of scopes.entries()) {
+  for (const scope of scopes.slice(0, 2)) {
+    const beside = [...currenciesBeside(scope, value)];
+    if (beside.length > 0) return beside.some(matches);
+  }
+  for (const scope of scopes) {
     const found = [...currenciesIn(scope)];
-    if (found.length === 0) continue;
-    return found.some(matches) && (index < 2 || found.every(matches));
+    if (found.length > 0) return found.every(matches);
   }
   return false;
+}
+
+// ── Znaczenie opisu ──────────────────────────────────────────────────────────
+
+/** Słowa mówiące, na jakiej podstawie podano kwotę: netto czy brutto, za miesiąc czy za rok. */
+const BASIS_WORDS: Array<[string, RegExp]> = [
+  ['netto', /(?<!\p{L})(?:netto|net)(?!\p{L})/iu],
+  ['brutto', /(?<!\p{L})(?:brutto|gross)(?!\p{L})/iu],
+  ['za miesiąc', /(?<!\p{L})(?:miesięczn\p{L}*|monthly|per month)(?!\p{L})/iu],
+  ['za rok', /(?<!\p{L})(?:roczn\p{L}*|yearly|annual\p{L}*|per year)(?!\p{L})/iu],
+];
+
+/** Która podstawa wyklucza którą: netto i brutto, miesiąc i rok. */
+const OPPOSITE: Record<string, string> = {
+  netto: 'brutto',
+  brutto: 'netto',
+  'za miesiąc': 'za rok',
+  'za rok': 'za miesiąc',
+};
+
+/** Podstawy kwoty nazwane w tekście, np. {"netto", "za miesiąc"}. */
+export function basisOf(text: string): Set<string> {
+  const flat = flatten(text);
+  return new Set(BASIS_WORDS.filter(([, pattern]) => pattern.test(flat)).map(([name]) => name));
+}
+
+/**
+ * Szuka podstawy, w której dwa teksty sobie przeczą: jeden mówi tylko "netto", a drugi tylko
+ * "brutto" (albo miesiąc i rok). Zwraca parę [podstawa pierwszego, podstawa drugiego] albo null.
+ */
+export function basisClash(first: string, second: string): [string, string] | null {
+  const a = basisOf(first);
+  const b = basisOf(second);
+  for (const name of a) {
+    const other = OPPOSITE[name];
+    if (b.has(other) && !a.has(other) && !b.has(name)) return [name, other];
+  }
+  return null;
 }

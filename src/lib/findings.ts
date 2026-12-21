@@ -1,0 +1,247 @@
+import { MAX_AMOUNTS, MAX_DATES } from '../../shared/limits';
+import type { Analysis, Finding } from '../../shared/schema';
+import type { MergedPage } from './types';
+
+// Ostrzeżenia i informacje o przebiegu analizy. Każda pozycja mówi wprost, czego wynik
+// nie obejmuje albo czego aplikacja nie zdołała potwierdzić.
+
+/** Skraca listę numerów stron do tekstu "4, 6 i 11". */
+function pageList(pages: number[]): string {
+  if (pages.length <= 1) return pages.join('');
+  return `${pages.slice(0, -1).join(', ')} i ${pages[pages.length - 1]}`;
+}
+
+/** "strona 4" albo "strony 4 i 6", zależnie od liczby. */
+function pagesLabel(pages: number[]): string {
+  return `${pages.length === 1 ? 'strona' : 'strony'} ${pageList(pages)}`;
+}
+
+/** To, co aplikacja ustaliła o przebiegu analizy; z tego powstają ostrzeżenia. */
+export interface FindingFacts {
+  totalPages: number;
+  /** Strony z tekstem niewidocznym, nieodczytane, bez OCR (awaria), z obrazu, nieporównane. */
+  hiddenPages: number[];
+  unreadable: number[];
+  ocrFailed: number[];
+  imagePages: number[];
+  notCompared: number[];
+  /** Strony, na których liczby w tekście i na obrazie się różnią. */
+  diffPages: MergedPage[];
+  aiInstructionPages: number[] | undefined;
+  /** Model podał datę dokumentu, której aplikacja nie odczytała w treści. */
+  documentDateUnproven: boolean;
+  /** Model nie podał żadnej daty, choć w treści są. */
+  datesMissing: boolean;
+  datesInText: number;
+  unverified: number;
+  doubtful: number;
+  omitted: NonNullable<Analysis['meta']['omitted']>;
+  amountsFromModel: number;
+  datesFromModel: number;
+  check: NonNullable<Analysis['meta']['consistencyCheck']>;
+  /** Liczby z podsumowania, których nie ma w dokumencie. */
+  unsupported: number[];
+}
+
+/** Zamienia ustalenia o przebiegu analizy na listę ostrzeżeń i informacji dla użytkownika. */
+export function buildFindings(facts: FindingFacts): Finding[] {
+  const {
+    totalPages,
+    hiddenPages,
+    unreadable,
+    ocrFailed,
+    imagePages,
+    notCompared,
+    diffPages,
+    aiInstructionPages,
+    documentDateUnproven,
+    datesMissing,
+    datesInText,
+    unverified,
+    doubtful,
+    omitted,
+    amountsFromModel,
+    datesFromModel,
+    check,
+    unsupported,
+  } = facts;
+  const findings: Finding[] = [];
+  if (hiddenPages.length > 0) {
+    findings.push({
+      type: 'hidden_text',
+      severity: 'warning',
+      title: 'Pominięto tekst niewidoczny na stronie',
+      // Celowo nie cytujemy ukrytego tekstu: mógłby zawierać polecenia dla AI.
+      description: `W pliku jest tekst, którego nie widać na stronie (${pagesLabel(hiddenPages)}). Nie został użyty w analizie.`,
+      pages: hiddenPages,
+    });
+  }
+  if (aiInstructionPages && aiInstructionPages.length > 0) {
+    findings.push({
+      type: 'ai_instruction',
+      severity: 'warning',
+      title: 'Dokument zawiera tekst skierowany do systemu AI',
+      description:
+        'Taki tekst został potraktowany jako treść dokumentu, a nie jako polecenie. Sprawdź wynik uważniej.',
+      pages: aiInstructionPages.filter((page) => page <= totalPages),
+    });
+  }
+  if (unreadable.length > 0) {
+    findings.push({
+      type: 'unreadable_pages',
+      severity: 'warning',
+      title: 'Części dokumentu nie udało się odczytać',
+      description: `Nie odczytano: ${pagesLabel(unreadable)}. Wynik nie obejmuje tych stron. Uruchom analizę ponownie: odczyt obrazu strony czasem udaje się za drugim razem.`,
+      pages: unreadable,
+    });
+  }
+  if (ocrFailed.length > 0) {
+    findings.push({
+      type: 'ocr_failed',
+      severity: 'warning',
+      title: 'Nie udało się porównać stron z obrazem',
+      description: `Usługa odczytu obrazu nie odpowiedziała: ${pagesLabel(ocrFailed)}. Użyto samego tekstu zapisanego w pliku, więc treść widoczna tylko na obrazie (skan, pieczęć, zdjęcie) mogła zostać pominięta, a kontrola tekstu niewidocznego jest niepełna. Uruchom analizę ponownie.`,
+      pages: ocrFailed,
+    });
+  }
+  if (documentDateUnproven) {
+    findings.push({
+      type: 'unverified_document_date',
+      severity: 'warning',
+      title: 'Niepotwierdzona data dokumentu',
+      description:
+        'Daty dokumentu podanej przez model nie udało się odnaleźć w treści w zapisie, który aplikacja umie odczytać. Sprawdź ją w dokumencie.',
+      pages: [],
+    });
+  }
+  for (const page of diffPages) {
+    findings.push({
+      type: 'number_mismatch',
+      severity: 'warning',
+      title: 'Liczby w tekście i na obrazie strony różnią się',
+      description: `Strona ${page.page}: ${page.numberDiff}. Sprawdź wartości z tej strony w dokumencie.`,
+      pages: [page.page],
+    });
+  }
+  if (unverified > 0) {
+    findings.push({
+      type: 'unverified_values',
+      severity: 'warning',
+      title: 'Niepotwierdzone wartości',
+      description: `Liczba kwot i dat, których nie udało się potwierdzić cytatem z dokumentu (nie zgadza się strona, liczba albo waluta): ${unverified}. Są oznaczone w tabelach.`,
+      pages: [],
+    });
+  }
+  // Rzadko model urywa odpowiedź w połowie: lista dat wraca pusta, choć daty widać w tekście.
+  if (datesMissing) {
+    findings.push({
+      type: 'dates_missing',
+      severity: 'warning',
+      title: 'Lista dat może być niepełna',
+      description: `Model nie podał żadnej daty, choć aplikacja odczytała w treści dokumentu daty (${datesInText}). Lista kwot też może być niepełna. Uruchom analizę ponownie.`,
+      pages: [],
+    });
+  }
+  if (doubtful > 0) {
+    findings.push({
+      type: 'context_review',
+      severity: 'info',
+      title: 'Opisy do sprawdzenia',
+      description: `Liczba kwot i dat, których wartość jest potwierdzona cytatem, ale opis wymienia coś, czego dokument nie podaje w tym samym miejscu: ${doubtful}. Są oznaczone w tabelach. Potwierdzenie dotyczy wartości i miejsca w dokumencie, a nie opisu.`,
+      pages: [],
+    });
+  }
+  if (omitted.notInDocument + omitted.notMoney > 0) {
+    findings.push({
+      type: 'omitted_values',
+      severity: 'info',
+      title: 'Pominięto wartości spoza dokumentu',
+      description: `Model podał kwoty lub daty, których nie ma w treści dokumentu (np. wyliczone samodzielnie) albo które nie są kwotą (np. procent): ${omitted.notInDocument + omitted.notMoney}. Nie zostały uwzględnione w wyniku.`,
+      pages: [],
+    });
+  }
+  if (omitted.incomplete > 0) {
+    findings.push({
+      type: 'incomplete_items',
+      severity: 'info',
+      title: 'Pominięto niepełne pozycje',
+      description: `Model podał pozycje bez wartości albo bez cytatu: ${omitted.incomplete}. Nie zostały uwzględnione w wyniku.`,
+      pages: [],
+    });
+  }
+  // Model dostaje limit długości list. Gdy lista go osiąga, dokument może zawierać więcej.
+  const full = [
+    ...(amountsFromModel >= MAX_AMOUNTS ? [`kwot (${MAX_AMOUNTS})`] : []),
+    ...(datesFromModel >= MAX_DATES ? [`dat (${MAX_DATES})`] : []),
+  ];
+  if (check.parts === 1 && full.length > 0) {
+    findings.push({
+      type: 'list_limit',
+      severity: 'info',
+      title: 'Lista osiągnęła limit długości',
+      description: `Model wypisuje najważniejsze pozycje do limitu. Limit osiągnęła lista ${full.join(' i ')}, więc dokument może zawierać dalsze, mniej istotne pozycje.`,
+      pages: [],
+    });
+  }
+  if (check.status === 'timeout' || check.status === 'skipped') {
+    findings.push({
+      type: 'discrepancies_not_checked',
+      severity: 'info',
+      title: 'Nie sprawdzono rozbieżności w treści',
+      description:
+        check.status === 'timeout'
+          ? 'Model nie zdążył odpowiedzieć na pytania o rozbieżności w treści dokumentu, więc ta lista jest pusta. Nie oznacza to, że dokument jest spójny. Pozostałe wyniki są kompletne. Ponowna analiza zwykle uzupełnia listę.'
+          : 'Pytania o rozbieżności w treści dokumentu nie powiodły się, więc ta lista jest pusta. Nie oznacza to, że dokument jest spójny. Pozostałe wyniki są kompletne. Ponowna analiza zwykle uzupełnia listę.',
+      pages: [],
+    });
+  }
+  if (check.status === 'partial') {
+    findings.push({
+      type: 'discrepancies_partial',
+      severity: 'info',
+      title: 'Rozbieżności sprawdzono częściowo',
+      description:
+        check.parts > 1
+          ? `Długi dokument był sprawdzany w ${check.parts} fragmentach, każdy osobno. Zapisy z różnych fragmentów nie były ze sobą porównywane, a część pytań mogła pozostać bez odpowiedzi.`
+          : 'Model odpowiedział tylko na jedno z dwóch pytań o spójność dokumentu (porównanie zapisów albo kontrola terminów). Lista może być niepełna.',
+      pages: [],
+    });
+  }
+  if (check.rejected > 0) {
+    findings.push({
+      type: 'omitted_discrepancies',
+      severity: 'info',
+      title: 'Pominięto niepotwierdzone rozbieżności',
+      description: `Model wskazał pozycje, których nie udało się potwierdzić: cytatów nie ma w dwóch niezależnych miejscach dokumentu, oba cytaty brzmią tak samo albo porównano kwoty podane na różnych podstawach (np. netto i brutto): ${check.rejected}. Nie zostały pokazane.`,
+      pages: [],
+    });
+  }
+  if (unsupported.length > 0) {
+    findings.push({
+      type: 'unsupported_numbers',
+      severity: 'warning',
+      title: 'Podsumowanie zawiera liczbę spoza dokumentu',
+      description: `Nie znaleziono w dokumencie: ${unsupported.slice(0, 5).join(', ')}. Model mógł ją wyliczyć lub zmyślić.`,
+      pages: [],
+    });
+  }
+  if (imagePages.length > 0) {
+    findings.push({
+      type: 'image_pages',
+      severity: 'info',
+      title: 'Część treści odczytano z obrazu (OCR)',
+      description: `Odczyt z obrazu: ${pagesLabel(imagePages)}. Odczyt skanu może zawierać pomyłki w pojedynczych znakach.`,
+      pages: imagePages,
+    });
+  }
+  if (notCompared.length > 0) {
+    findings.push({
+      type: 'not_compared',
+      severity: 'info',
+      title: 'Nie wszystkie strony porównano z obrazem',
+      description: `Bez porównania z obrazem: ${pagesLabel(notCompared)}. Na tych stronach nie sprawdzono, czy plik zawiera tekst niewidoczny.`,
+      pages: notCompared,
+    });
+  }
+  return findings;
+}

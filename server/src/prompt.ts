@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { MAX_AMOUNTS, MAX_DATES } from '../../shared/limits';
 import type { PageText } from '../../shared/schema';
 import type { ChatMessage } from './providers/types';
 
@@ -69,8 +70,8 @@ FIELD RULES
 - language: write it first. The ISO 639-1 code of the language in which the main body of the document is written. Every "context" must be written in that language. These instructions are in English and some field values of this app are Polish words; neither decides the language. An attachment in another language does not change it either.
 - quote: write it before the other fields of the item. Copy the words exactly as printed, from one place in the document, at most 12 words. The quote must contain the number itself, with its currency when the currency is printed next to it, or the complete date. In a table row you may leave cells out, but mark every gap with " ... " (for example: "Stage 2 ... 1 500,00"). Never reword and never join words from different places without that mark. Then derive "value" or "date" only from that quote. If you cannot quote it, do not output the item.
 - sourcePage: the page on which the quote is printed.
-- amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. List the amounts that matter for understanding the document, most important first, at most 35. If the same amount is printed several times with the same meaning, list it once. Always include a price or fee that a later part (annex, amendment, correction) changes, both the old and the new value.
-- dates: explicit calendar dates only (day, month and year are all printed), at most 30, each with "context" and "sourcePage". Not vague periods ("first quarter of 2027", "by the 5th day of each month"). Order of importance, and what to keep when there are more: first the dates when the document or its amendments are concluded and when obligations, prices or terms start, end or change; then payment and delivery deadlines; then schedule milestones and meetings.
+- amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. List the amounts that matter for understanding the document, most important first, at most ${MAX_AMOUNTS}. If the same amount is printed several times with the same meaning, list it once. Always include a price or fee that a later part (annex, amendment, correction) changes, both the old and the new value.
+- dates: explicit calendar dates only (day, month and year are all printed), at most ${MAX_DATES}, each with "context" and "sourcePage". Not vague periods ("first quarter of 2027", "by the 5th day of each month"). Order of importance, and what to keep when there are more: first the dates when the document or its amendments are concluded and when obligations, prices or terms start, end or change; then payment and delivery deadlines; then schedule milestones and meetings.
 - Keep contexts distinct: a budget, a rejected option, a penalty cap and a price are different things. Say which one it is.`;
 
 /**
@@ -97,6 +98,25 @@ RULES
   "reading_error": the difference is most likely a misread character on a page with source "image".
 - description: required for "conflict", "amendment", "approximation" and "reading_error": one or two sentences in the language of the document that name both statements as the document words them and say what differs. Keep the result of your check out of it: no date, sum or count that the document itself does not state. For "same" and "different_subject" use an empty string.
 - Most pairs in a careful document are "same". Do not force a discrepancy. Do not decide which passage is right, give no legal opinion, and never present a value or a deadline that you worked out yourself as a fact of the document.`;
+
+/**
+ * Pytanie czwarte: terminy podane w dokumencie dwa razy, raz regułą ("14 dni od podpisania"),
+ * a raz datą. Model tylko wskazuje fragmenty i liczby; termin wylicza i porównuje aplikacja.
+ */
+const DEADLINE_TASK = `OUTPUT
+Return a single json object and nothing else, with exactly this key:
+{ "deadlines": [{ "ruleQuote": "exact words", "rulePage": 1, "amount": 14, "unit": "day", "startEvent": "the event the period is counted from", "startDate": "YYYY-MM-DD", "startQuote": "exact words", "startPage": 1, "statedDate": "YYYY-MM-DD", "statedQuote": "exact words", "statedPage": 2 }] }
+
+TASK
+Find time limits that the document gives twice for the same obligation: once as a rule counted from an event ("within 14 days of signing", "30 days from the invoice date", "3 months after delivery") and once, in another place, as a calendar date (a due date on an invoice, a date in a schedule, a table or an annex). List every such pair. Do not judge whether the two agree and do not calculate anything: the application does the arithmetic.
+
+RULES
+- ruleQuote, rulePage: the passage that states the rule, copied exactly from that page, one continuous passage of at most 14 words that contains the length of the period.
+- amount, unit: the length of the period as a number, and its unit: "day", "business_day", "week", "month" or "year".
+- startEvent: the event the period is counted from, in a few words in the language of the document.
+- startDate, startQuote, startPage: the calendar date of that event as the document prints it (for "from signing" the signing date, for "from the invoice date" the issue date of that invoice), the passage that prints it, copied exactly and containing the complete date, and its page. If the document does not print the date of that event, leave the pair out.
+- statedDate, statedQuote, statedPage: the calendar date that the document prints elsewhere for the same obligation, the passage that prints it, copied exactly and containing the complete date, and its page.
+- Only pairs where the rule and the printed date concern the same payment, delivery or other obligation. At most 8 pairs. An empty array when the document has none.`;
 
 /** Dopisek dla fragmentu długiego dokumentu (F-08): model widzi tylko część całości. */
 const CHUNK_NOTE = `
@@ -175,6 +195,14 @@ export function buildNumbersMessages(pages: PageText[]): ChatMessage[] {
 export function buildDiscrepancyMessages(pages: PageText[]): ChatMessage[] {
   return [
     { role: 'system', content: `${INTRO}\n\n${DISCREPANCY_TASK}` },
+    { role: 'user', content: wrap(renderPages(pages)) },
+  ];
+}
+
+/** Rozmowa dla pytania o terminy podane regułą i datą. */
+export function buildDeadlineMessages(pages: PageText[]): ChatMessage[] {
+  return [
+    { role: 'system', content: `${INTRO}\n\n${DEADLINE_TASK}` },
     { role: 'user', content: wrap(renderPages(pages)) },
   ];
 }

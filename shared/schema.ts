@@ -77,12 +77,41 @@ export const DISCREPANCY_KINDS = [
   'reading_error',
 ] as const;
 
-/** Jedna rozbieżność: rodzaj, opis i miejsca w dokumencie (strona + dosłowny cytat). */
+/** Miejsce w dokumencie: numer strony i dosłowny cytat. */
+const source = z.object({ page: pageNumber, quote: z.string() });
+
+/** Rozbieżność w postaci podanej przez model: rodzaj, czego dotyczy, opis i dwa miejsca. */
 const discrepancy = z.object({
   kind: z.enum(DISCREPANCY_KINDS),
+  subject: z.string().nullish(),
   description: text,
-  sources: z.array(z.object({ page: pageNumber, quote: z.string() })),
+  sources: z.array(source),
 });
+
+/** Jednostki okresu w regule terminu. Dni roboczych aplikacja nie przelicza (nie zna świąt). */
+export const DEADLINE_UNITS = ['day', 'business_day', 'week', 'month', 'year'] as const;
+
+/**
+ * Termin podany w dokumencie dwa razy: regułą ("14 dni od podpisania") i datą.
+ * Model wskazuje trzy miejsca (regułę, datę zdarzenia początkowego, datę podaną wprost),
+ * a aplikacja sama liczy termin z reguły i porównuje go z datą.
+ */
+export const DeadlineSchema = z.object({
+  ruleQuote: z.string(),
+  rulePage: pageNumber,
+  amount: z.number().int().min(1).max(10_000),
+  unit: z.enum(DEADLINE_UNITS),
+  startEvent: z.string().nullish(),
+  startDate: isoDate,
+  startQuote: z.string(),
+  startPage: pageNumber,
+  statedDate: isoDate,
+  statedQuote: z.string(),
+  statedPage: pageNumber,
+});
+
+/** Odpowiedź na czwarte pytanie: lista terminów; każdy sprawdzamy osobno, jak pary wyżej. */
+export const DeadlinesSchema = z.object({ deadlines: z.array(z.unknown()) });
 
 /** Skąd pochodzi treść strony: z tekstu PDF, z obrazu (OCR) albo z obu. */
 export const PageSourceSchema = z.enum(['text', 'image', 'mixed']);
@@ -118,15 +147,14 @@ export const DescriptionSchema = z.object({
  */
 function listWithoutEmpty<T extends z.ZodType>(item: T) {
   return z.preprocess(
-    (list) =>
-      Array.isArray(list)
-        ? list.filter(
-            (entry: unknown) =>
-              typeof entry !== 'object' || entry === null || !Object.values(entry).includes(null),
-          )
-        : list,
+    (list) => (Array.isArray(list) ? list.filter((entry) => !hasEmptyField(entry)) : list),
     z.array(item),
   );
+}
+
+/** Czy pozycja listy ma puste pole (null). */
+function hasEmptyField(entry: unknown): boolean {
+  return typeof entry === 'object' && entry !== null && Object.values(entry).includes(null);
 }
 
 /**
@@ -149,7 +177,22 @@ export const NumbersSchema = z.object({
     z.object({ quote: z.string(), date: isoDate, context: text, sourcePage: pageNumber }),
   ),
   aiInstructionPages: z.array(pageNumber).optional(),
+  // Ile pozycji z pustym polem odsiano (patrz listWithoutEmpty). Liczy aplikacja, nie model.
+  incompleteItems: z.number().int().min(0).optional(),
 });
+
+/**
+ * Ta sama odpowiedź, ale z policzeniem odsianych pozycji, zanim znikną: dzięki temu wynik
+ * mówi wprost, ile pozycji model podał bez wartości. Tego schematu używa serwer.
+ */
+export const NumbersAnswerSchema = z.preprocess((answer) => {
+  if (typeof answer !== 'object' || answer === null) return answer;
+  const lists = [(answer as { amounts?: unknown }).amounts, (answer as { dates?: unknown }).dates];
+  const incompleteItems = lists
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .filter(hasEmptyField).length;
+  return { ...answer, incompleteItems };
+}, NumbersSchema);
 
 /**
  * Jedna para fragmentów porównana przez model w trzecim pytaniu (o rozbieżności).
@@ -186,6 +229,19 @@ export const ModelResponseSchema = z.object({
   // Rozbieżności wybrane z odpowiedzi na trzecie pytanie. Brak pola albo null oznacza,
   // że tego pytania nie udało się zadać: wtedy lista jest "niesprawdzona", a nie "pusta".
   discrepancies: z.array(discrepancy).nullable().optional(),
+  // Terminy podane regułą i datą (czwarte pytanie). null: pytania nie udało się zadać.
+  deadlines: z.array(DeadlineSchema).nullable().optional(),
+  // Przebieg obu dodatkowych pytań: w ilu częściach dokumentu je zadano, na ile model
+  // odpowiedział, czy któreś nie zdążyło i ile par zapisów porównał.
+  consistency: z
+    .object({
+      parts: z.number().int().min(1),
+      pairsAnswered: z.number().int().min(0),
+      deadlinesAnswered: z.number().int().min(0),
+      timedOut: z.boolean(),
+      pairs: z.number().int().min(0),
+    })
+    .optional(),
 });
 
 /** Opis jednego fragmentu długiego dokumentu: podsumowanie może być krótsze. */
@@ -217,9 +273,31 @@ export const FindingSchema = z.object({
 });
 
 /**
+ * Pola dopisywane przez aplikację do każdej kwoty i daty:
+ *  - id: krótki identyfikator ("a3", "d7"), na który powołują się rozbieżności,
+ *  - quote: dosłowny fragment dokumentu z tą wartością; pusty, gdy cytatu modelu nie odnaleziono,
+ *  - verified: czy cytat stoi na stronie i zawiera tę wartość (kwota: także walutę).
+ *    Dotyczy samej wartości i miejsca, nie opisu,
+ *  - contextIssue: wątpliwość co do opisu ("context"), gdy wymienia on liczbę, datę albo
+ *    podstawę (netto/brutto), której dokument nie podaje przy tej wartości. null: nie znaleziono.
+ */
+const evidence = {
+  id: z.string().default(''),
+  quote: z.string(),
+  sourcePage: pageNumber,
+  sourceType: PageSourceSchema,
+  verified: z.boolean(),
+  contextIssue: z.string().nullable().default(null),
+};
+
+/** Wszystkie rodzaje rozbieżności w wyniku: te od modelu i "deadline", który wylicza aplikacja. */
+export const RESULT_KINDS = [...DISCREPANCY_KINDS, 'deadline'] as const;
+
+/**
  * Schemat z briefu. Wszystkie wymagane pola mają nazwy i typy z briefu.
- * Dodane pola (brief na to pozwala): quote, sourcePage, sourceType i verified przy kwotach
- * i datach oraz obiekty meta i findings.
+ * Dodane pola (brief na to pozwala): id, quote, sourcePage, sourceType, verified i contextIssue
+ * przy kwotach i datach, lista discrepancies oraz obiekty meta i findings.
+ * Pola dodane później mają wartość domyślną, żeby dało się otworzyć starsze wyniki z historii.
  */
 export const AnalysisSchema = z.object({
   document: z.object({
@@ -233,34 +311,34 @@ export const AnalysisSchema = z.object({
   summary: text,
   keyPoints: z.array(text).min(3).max(7),
   entities,
-  amounts: z.array(
-    z.object({
-      value: z.number(),
-      currency,
-      context: text,
-      // Dosłowny fragment dokumentu, z którego pochodzi wartość. Pusty, gdy cytatu
-      // podanego przez model nie udało się odnaleźć w dokumencie.
-      quote: z.string(),
-      sourcePage: pageNumber,
-      sourceType: PageSourceSchema,
-      verified: z.boolean(),
-    }),
-  ),
-  dates: z.array(
-    z.object({
-      date: isoDate,
-      context: text,
-      quote: z.string(),
-      sourcePage: pageNumber,
-      sourceType: PageSourceSchema,
-      verified: z.boolean(),
-    }),
-  ),
+  amounts: z.array(z.object({ value: z.number(), currency, context: text, ...evidence })),
+  dates: z.array(z.object({ date: isoDate, context: text, ...evidence })),
   keywords: z.array(text),
-  // Rozbieżności w treści dokumentu. Każda ma co najmniej dwa miejsca odnalezione na stronach.
-  // "default" pozwala otworzyć z historii wyniki zapisane przed dodaniem tego pola.
+  // Rozbieżności w treści dokumentu. Każda ma co najmniej dwa niezależne miejsca odnalezione
+  // na stronach. W pliku JSON są wszystkie; ekran pokazuje najpierw najważniejsze.
   discrepancies: z
-    .array(discrepancy.extend({ sources: discrepancy.shape.sources.min(2) }))
+    .array(
+      z.object({
+        id: z.string().default(''),
+        kind: z.enum(RESULT_KINDS),
+        // high: sprzeczność albo niezgodny termin, medium: przybliżenie lub możliwy błąd odczytu,
+        // info: zmiana warunków (np. aneks), która nie jest błędem.
+        severity: z.enum(['high', 'medium', 'info']).default('info'),
+        // Aplikacja niczego nie rozstrzyga: pozycja jest do sprawdzenia albo tylko informacją.
+        status: z.enum(['needs_review', 'information']).default('needs_review'),
+        subject: z.string().nullable().default(null),
+        description: text,
+        sources: z.array(source).min(2),
+        // Identyfikatory kwot i dat, których cytaty leżą w tych samych miejscach dokumentu.
+        related: z.array(z.string()).default([]),
+        // Wyliczenie aplikacji (tylko "deadline"): wynik, podstawa i założenia.
+        // To nie jest treść dokumentu, dlatego nie trafia na listę dat.
+        calculation: z
+          .object({ result: isoDate, basis: text, assumptions: text })
+          .nullable()
+          .default(null),
+      }),
+    )
     .default([]),
   meta: z.object({
     schemaVersion: text,
@@ -275,6 +353,27 @@ export const AnalysisSchema = z.object({
     // Strony, dla których usługa OCR zawiodła (porównanie z obrazem się nie odbyło).
     pagesOcrFailed: z.array(pageNumber).default([]),
     pagesUnreadable: z.array(pageNumber),
+    // Zakres kontroli spójności: completed = oba pytania o całym dokumencie, partial = część
+    // (np. długi dokument sprawdzany fragmentami), timeout = model nie zdążył, skipped = błąd.
+    // Pusta lista rozbieżności przy statusie innym niż completed nie znaczy "brak rozbieżności".
+    consistencyCheck: z
+      .object({
+        status: z.enum(['completed', 'partial', 'skipped', 'timeout']),
+        parts: z.number().int().min(1),
+        pairsCompared: z.number().int().min(0),
+        deadlinesCompared: z.number().int().min(0),
+        rejected: z.number().int().min(0),
+      })
+      .optional(),
+    // Ile pozycji od modelu nie weszło do wyniku i dlaczego. Powtórzenia to nie utrata danych.
+    omitted: z
+      .object({
+        notInDocument: z.number().int().min(0),
+        notMoney: z.number().int().min(0),
+        incomplete: z.number().int().min(0),
+        duplicates: z.number().int().min(0),
+      })
+      .optional(),
   }),
   findings: z.array(FindingSchema),
 });
@@ -348,13 +447,14 @@ export type Numbers = z.infer<typeof NumbersSchema>;
 /** Wynik jednego fragmentu długiego dokumentu: jego opis i jego liczby. */
 export type ChunkResponse = z.infer<typeof ChunkDescriptionSchema> &
   Numbers &
-  Pick<ModelResponse, 'discrepancies'>;
+  Pick<ModelResponse, 'discrepancies' | 'deadlines' | 'consistency'>;
 export type Overview = z.infer<typeof OverviewSchema>;
 export type Analysis = z.infer<typeof AnalysisSchema>;
 export type Finding = z.infer<typeof FindingSchema>;
 export type Discrepancy = Analysis['discrepancies'][number];
 /** Rozbieżność w postaci podanej przez model, przed sprawdzeniem cytatów. */
 export type ReportedDiscrepancy = z.infer<typeof discrepancy>;
+export type Deadline = z.infer<typeof DeadlineSchema>;
 export type PageSource = z.infer<typeof PageSourceSchema>;
 export type PageText = z.infer<typeof AnalyzeRequestSchema>['pages'][number];
 export type OcrBlock = z.infer<typeof OcrBlockSchema>;

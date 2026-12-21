@@ -27,13 +27,15 @@ const good = {
 const bad = { ...good, summarySentences: ['Za krótko.'] };
 
 const noDiscrepancies = JSON.stringify({ checks: [] });
+const noDeadlines = JSON.stringify({ deadlines: [] });
 
-type Question = 'description' | 'numbers' | 'discrepancies' | 'overview';
+type Question = 'description' | 'numbers' | 'discrepancies' | 'deadlines' | 'overview';
 
 /** Rozpoznaje po instrukcji, o co model jest pytany. */
 function questionOf(messages: Array<{ role: string; content: string }>): Question {
   const system = messages[0]?.role === 'system' ? messages[0].content : '';
   if (system.includes('"checks"')) return 'discrepancies';
+  if (system.includes('"deadlines"')) return 'deadlines';
   if (system.includes('"amounts"')) return 'numbers';
   if (system.includes('final step')) return 'overview';
   return 'description';
@@ -56,7 +58,10 @@ function fakeModel(prepared: string[] | Partial<Record<Question, string[]>>) {
     withReasoning: boolean,
   ) => {
     const question = questionOf(messages);
-    const queue = answers[question] ?? (question === 'discrepancies' ? [noDiscrepancies] : []);
+    const empty = { discrepancies: [noDiscrepancies], deadlines: [noDeadlines] };
+    const queue =
+      answers[question] ??
+      (question === 'discrepancies' || question === 'deadlines' ? empty[question] : []);
     const used = asked.filter((item) => item === question).length;
     calls.push(messages.length);
     asked.push(question);
@@ -191,6 +196,7 @@ describe('toDiscrepancies', () => {
     ).toEqual([
       {
         kind: 'amendment',
+        subject: 'liczba osób',
         description: 'liczba osób',
         sources: [
           { page: 1, quote: 'a' },
@@ -204,16 +210,43 @@ describe('toDiscrepancies', () => {
 describe('analyzePages', () => {
   const text = JSON.stringify(good);
 
-  it('krótki dokument: trzy równoległe pytania, liczby bez namysłu', async () => {
+  it('krótki dokument: cztery równoległe pytania, liczby bez namysłu', async () => {
     const model = fakeModel({ description: [text], numbers: [text] });
     const { result, chunks } = await analyzePages([pageOf(1, 500)], model.ask);
     expect(chunks).toBe(1);
-    expect([...model.asked].sort()).toEqual(['description', 'discrepancies', 'numbers']);
+    expect([...model.asked].sort()).toEqual([
+      'deadlines',
+      'description',
+      'discrepancies',
+      'numbers',
+    ]);
     expect(model.reasoning[model.asked.indexOf('numbers')]).toBe(false);
     expect(model.reasoning[model.asked.indexOf('description')]).toBe(true);
     expect(result.title).toBe('Umowa');
     expect(result.amounts).toHaveLength(1);
     expect(result.discrepancies).toEqual([]);
+    expect(result.deadlines).toEqual([]);
+    expect(result.consistency).toEqual({
+      parts: 1,
+      pairsAnswered: 1,
+      deadlinesAnswered: 1,
+      timedOut: false,
+      pairs: 0,
+    });
+  });
+
+  it('liczy pozycje z pustym polem, zanim je odsieje', async () => {
+    const numbers = JSON.stringify({
+      ...good,
+      amounts: [...good.amounts, { ...good.amounts[0], value: null }],
+      dates: [{ ...good.dates[0], date: null }],
+    });
+    const model = fakeModel({ description: [text], numbers: [numbers] });
+    const { result } = await analyzePages([pageOf(1, 500)], model.ask);
+    expect(result.amounts).toHaveLength(1);
+    expect(result.dates).toHaveLength(0);
+    expect(result.incompleteItems).toBe(2);
+    expect(model.callsOf('numbers')).toEqual([2]); // bez ponownego pytania
   });
 
   it('łączy strony z tekstem skierowanym do AI zgłoszone przez oba pytania', async () => {
@@ -239,6 +272,64 @@ describe('analyzePages', () => {
     const { result } = await analyzePages([pageOf(1, 500)], model.ask);
     expect(result.discrepancies).toBeNull();
     expect(result.amounts).toHaveLength(1);
+    // Drugie dodatkowe pytanie odpowiedziało, więc kontrola jest częściowa, a nie pominięta.
+    expect(result.consistency).toMatchObject({ pairsAnswered: 0, deadlinesAnswered: 1 });
+  });
+
+  const deadline = {
+    ruleQuote: 'płatne w ciągu 10 dni od podpisania',
+    rulePage: 1,
+    amount: 10,
+    unit: 'day',
+    startEvent: 'podpisanie',
+    startDate: '2025-05-15',
+    startQuote: 'podpisano 15.05.2025',
+    startPage: 1,
+    statedDate: '2025-05-30',
+    statedQuote: 'Termin: 30.05.2025',
+    statedPage: 2,
+  };
+
+  it('przekazuje kompletne terminy i pomija niepełne, bez liczenia czegokolwiek', async () => {
+    const model = fakeModel({
+      description: [text],
+      numbers: [text],
+      deadlines: [
+        JSON.stringify({
+          deadlines: [deadline, { ...deadline, startDate: null }, { ...deadline, unit: 'chwila' }],
+        }),
+      ],
+    });
+    const { result } = await analyzePages([pageOf(1, 500)], model.ask);
+    expect(result.deadlines).toEqual([deadline]);
+  });
+
+  it('błędna ocena pary ("same", "different_subject") nie gubi terminu: idzie osobnym pytaniem', async () => {
+    const pair = {
+      subject: 'termin płatności',
+      firstPage: 1,
+      firstQuote: deadline.ruleQuote,
+      secondPage: 2,
+      secondQuote: deadline.statedQuote,
+      check: '15.05 + 10 dni to 25.05, a podano 30.05',
+    };
+    const model = fakeModel({
+      description: [text],
+      numbers: [text],
+      discrepancies: [
+        JSON.stringify({
+          checks: [
+            { ...pair, relation: 'same' },
+            { ...pair, relation: 'different_subject' },
+          ],
+        }),
+      ],
+      deadlines: [JSON.stringify({ deadlines: [deadline] })],
+    });
+    const { result } = await analyzePages([pageOf(1, 500)], model.ask);
+    expect(result.discrepancies).toEqual([]);
+    expect(result.deadlines).toEqual([deadline]);
+    expect(result.consistency?.pairs).toBe(2);
   });
 
   it('z par porównanych przez model zostawia tylko rozbieżności', async () => {
@@ -258,6 +349,8 @@ describe('analyzePages', () => {
       },
       { ...pair, subject: 'cena', check: 'ta sama kwota', relation: 'same', description: '' },
       { ...pair, subject: 'dwie opłaty', relation: 'different_subject' },
+      // Para bez drugiego cytatu: model niczego tu nie porównał, więc nie liczymy jej.
+      { subject: 'kara', firstPage: 1, firstQuote: 'kara 5%', secondPage: 2, relation: 'same' },
     ];
     const model = fakeModel({
       description: [text],
@@ -265,9 +358,11 @@ describe('analyzePages', () => {
       discrepancies: [JSON.stringify({ checks })],
     });
     const { result } = await analyzePages([pageOf(1, 500)], model.ask);
+    expect(result.consistency?.pairs).toBe(3);
     expect(result.discrepancies).toEqual([
       {
         kind: 'conflict',
+        subject: 'termin',
         description: 'Różne terminy.',
         sources: [
           { page: 1, quote: 'termin 14 dni' },
@@ -277,7 +372,7 @@ describe('analyzePages', () => {
     ]);
   });
 
-  it('długi dokument: trzy pytania na fragment plus końcowe podsumowanie', async () => {
+  it('długi dokument: cztery pytania na fragment plus końcowe podsumowanie', async () => {
     const overview = JSON.stringify({
       ...good,
       summarySentences: ['Całość 1.', 'Całość 2.', 'Całość 3.'],
@@ -286,10 +381,12 @@ describe('analyzePages', () => {
     const pages = [pageOf(1, 50_000), pageOf(2, 50_000), pageOf(3, 50_000)];
     const { result, chunks } = await analyzePages(pages, model.ask);
     expect(chunks).toBe(3);
-    expect(model.calls).toHaveLength(10);
+    expect(model.calls).toHaveLength(13);
     expect(model.callsOf('overview')).toHaveLength(1);
     expect(result.summarySentences[0]).toBe('Całość 1.');
     expect(result.amounts).toHaveLength(3);
+    // Każdy fragment był sprawdzany osobno, więc zakres kontroli obejmuje trzy części.
+    expect(result.consistency).toMatchObject({ parts: 3, pairsAnswered: 3, deadlinesAnswered: 3 });
   });
 
   it('gdy pytanie o liczby przyjęło inny język niż opis, prosi raz o poprawienie opisów', async () => {
@@ -315,6 +412,6 @@ describe('analyzePages', () => {
     const answer = JSON.stringify({ ...good, language: 'en' });
     const model = fakeModel({ description: [answer], numbers: [answer] });
     await analyzePages([pageOf(1, 500)], model.ask);
-    expect(model.calls).toHaveLength(3);
+    expect(model.calls).toHaveLength(4);
   });
 });

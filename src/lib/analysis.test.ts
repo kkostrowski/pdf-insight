@@ -114,16 +114,30 @@ describe('buildAnalysis', () => {
     expect(amount).toMatchObject({ verified: false, quote: '', sourcePage: 1 });
   });
 
-  it('gdy model zmienił tylko skrajne słowo cytatu, potwierdza i pokazuje dosłowną resztę', () => {
+  it('gdy model inaczej odmienił skrajne słowo cytatu, potwierdza i pokazuje dosłowną resztę', () => {
     const amounts = [
       { ...response.amounts[0], quote: 'Wynagrodzeniem 148 200,00 zł netto' },
-      { ...response.amounts[1], quote: 'Abonament 9 400,00 PLN brutto' },
+      { ...response.amounts[1], quote: 'Abonamentu 9 400,00 PLN netto' },
     ];
     const result = build({ amounts });
     expect(result.amounts.map((amount) => [amount.quote, amount.verified])).toEqual([
       ['148 200,00 zł netto', true],
-      ['Abonament 9 400,00 PLN', true],
+      ['9 400,00 PLN netto', true],
     ]);
+  });
+
+  it('nie skraca cytatu o słowo, którego w dokumencie nie ma: podstawę, przeczenie, liczbę', () => {
+    const quotes = [
+      'Abonament 9 400,00 PLN brutto', // dokument mówi "netto"
+      'nie Abonament 9 400,00 PLN netto', // dopisane przeczenie
+      'Abonament 9 400,00 PLN netto 15', // dopisana liczba
+    ];
+    for (const quote of quotes) {
+      expect(oneAmount({ ...response.amounts[1], quote })).toMatchObject({
+        verified: false,
+        quote: '',
+      });
+    }
   });
 
   it('pomija procent i zero bez pokrycia wpisane na listę kwot, ale zostawia kwotę z procentem obok', () => {
@@ -363,19 +377,451 @@ describe('buildAnalysis: rozbieżności w treści', () => {
     ).toContain(': 2.');
   });
 
-  it('pokazuje najwyżej osiem rozbieżności i mówi, że było ich więcej', () => {
-    const many = Array.from({ length: 11 }, (_, index) => ({
+  it('zachowuje w wyniku wszystkie potwierdzone rozbieżności, także ponad osiem', () => {
+    const many = Array.from({ length: 9 }, (_, index) => ({
       ...conflict,
       description: `Różnica numer ${index + 1}.`,
     }));
     const analysis = build({ discrepancies: many });
-    expect(analysis.discrepancies).toHaveLength(8);
-    expect(
-      analysis.findings.find((item) => item.type === 'more_discrepancies')?.description,
-    ).toContain('11');
+    expect(analysis.discrepancies).toHaveLength(9);
+    expect(analysis.discrepancies.map((item) => item.id)).toEqual(
+      many.map((_, index) => `r${index + 1}`),
+    );
+    expect(types(analysis)).not.toContain('more_discrepancies');
   });
 
   it('bez rozbieżności zwraca pustą listę', () => {
     expect(build().discrepancies).toEqual([]);
+  });
+});
+
+/** Strona z samym tekstem, porównana z obrazem. */
+const pageWith = (page: number, text: string): MergedPage => ({
+  page,
+  text,
+  source: 'text',
+  check: 'compared',
+  hiddenLines: 0,
+  numberDiff: null,
+});
+
+describe('buildAnalysis: opis pozycji a treść dokumentu', () => {
+  const rates = [
+    pageWith(
+      1,
+      'Opłata wynosi 400,00 zł netto do dnia 30 czerwca 2025 r., a od dnia 1 lipca 2025 r.\n' +
+        'w wysokości 450,00 zł netto (553,50 zł brutto).',
+    ),
+  ];
+  const bothDates = 'do dnia 30 czerwca 2025 r., a od dnia 1 lipca 2025 r.';
+  const dateWith = (context: string) =>
+    build(
+      { amounts: [], dates: [{ quote: bothDates, date: '2025-06-30', context, sourcePage: 1 }] },
+      rates,
+    );
+  const amountWith = (quote: string, value: number, context: string) =>
+    build(
+      { amounts: [{ quote, value, currency: 'PLN', context, sourcePage: 1 }], dates: [] },
+      rates,
+    ).amounts[0];
+
+  it('potwierdza datę, ale zgłasza opis, który przypisuje jej kwotę z innej części zdania', () => {
+    const analysis = dateWith('koniec obowiązywania stawki 450,00 zł');
+    expect(analysis.dates[0]).toMatchObject({ verified: true });
+    expect(analysis.dates[0].contextIssue).toContain('450');
+    expect(types(analysis)).toContain('context_review');
+    expect(types(analysis)).not.toContain('unverified_values');
+  });
+
+  it('nie zgłasza opisu zgodnego z częścią zdania, w której stoi data', () => {
+    expect(dateWith('koniec obowiązywania stawki 400,00 zł').dates[0].contextIssue).toBeNull();
+    expect(dateWith('koniec starej stawki').dates[0].contextIssue).toBeNull();
+  });
+
+  it('zgłasza opis kwoty z cudzą datą albo z inną podstawą niż w dokumencie', () => {
+    expect(amountWith('400,00 zł netto', 400, 'opłata od 1 lipca 2025 r.').contextIssue).toContain(
+      '1 lipca 2025',
+    );
+    expect(amountWith('400,00 zł netto', 400, 'opłata brutto').contextIssue).toContain('netto');
+    expect(amountWith('553,50 zł brutto', 553.5, 'opłata brutto').contextIssue).toBeNull();
+    expect(amountWith('450,00 zł netto', 450, 'opłata netto od 1.07.2025').contextIssue).toBeNull();
+  });
+
+  it('przyjmuje opis, który przywołuje coś, co dokument łączy z tą wartością w innym miejscu', () => {
+    const twoPlaces = [
+      pageWith(1, 'Opłata miesięczna: 400,00 zł netto.'),
+      pageWith(2, 'Aneks. Opłata 400,00 zł netto obowiązuje do dnia 30 czerwca 2025 r.'),
+    ];
+    const amount = build(
+      {
+        amounts: [
+          {
+            quote: 'Opłata miesięczna: 400,00 zł netto',
+            value: 400,
+            currency: 'PLN',
+            context: 'opłata netto, do 30.06.2025',
+            sourcePage: 1,
+          },
+        ],
+        dates: [],
+      },
+      twoPlaces,
+    ).amounts[0];
+    expect(amount).toMatchObject({ verified: true, contextIssue: null });
+  });
+
+  it('nie ocenia opisu pozycji, której wartość nie jest potwierdzona', () => {
+    const amount = amountWith('zmyślony cytat', 400, 'opłata 999 999 zł brutto');
+    expect(amount).toMatchObject({ verified: false, contextIssue: null });
+  });
+});
+
+describe('buildAnalysis: waluta przy liczbie', () => {
+  const twoCurrencies = [pageWith(1, 'Koszty roczne: Serwer 730 USD, wsparcie 4 100 EUR.')];
+  const check = (value: number, currency: string) =>
+    build(
+      {
+        amounts: [
+          {
+            quote: 'Serwer 730 USD, wsparcie 4 100 EUR',
+            value,
+            currency,
+            context: 'koszt roczny',
+            sourcePage: 1,
+          },
+        ],
+        dates: [],
+      },
+      twoCurrencies,
+    );
+
+  it('w cytacie z dwiema walutami potwierdza tylko walutę stojącą przy liczbie', () => {
+    expect(check(730, 'USD').amounts[0].verified).toBe(true);
+    expect(check(4100, 'EUR').amounts[0].verified).toBe(true);
+    expect(check(730, 'EUR').amounts[0].verified).toBe(false);
+    expect(check(4100, 'USD').amounts[0].verified).toBe(false);
+    expect(types(check(730, 'EUR'))).toContain('unverified_values');
+  });
+});
+
+describe('buildAnalysis: niezależne miejsca i waga rozbieżności', () => {
+  const doc = [
+    pageWith(
+      1,
+      'Abonament w wysokości 500,00 zł netto miesięcznie.\nLiczba stanowisk: 12.\nLimit: 80 godzin.',
+    ),
+    pageWith(
+      2,
+      'Aneks: abonament 615,00 zł brutto. Liczba stanowisk: 14. Abonament 500,00 zł brutto.',
+    ),
+  ];
+  const item = (
+    kind: 'conflict' | 'amendment',
+    first: [number, string],
+    second: [number, string],
+  ) => ({
+    kind,
+    subject: 'badana rzecz',
+    description: 'Opis różnicy.',
+    sources: [
+      { page: first[0], quote: first[1] },
+      { page: second[0], quote: second[1] },
+    ],
+  });
+  const result = (...discrepancies: ReturnType<typeof item>[]) =>
+    build({ amounts: [], dates: [], discrepancies }, doc);
+
+  it('odrzuca dwa cytaty wycięte z tego samego miejsca', () => {
+    const analysis = result(
+      item('conflict', [1, '500,00 zł netto'], [1, 'wysokości 500,00 zł netto']),
+    );
+    expect(analysis.discrepancies).toEqual([]);
+    expect(analysis.meta.consistencyCheck?.rejected).toBe(1);
+    expect(types(analysis)).toContain('omitted_discrepancies');
+  });
+
+  it('przyjmuje dwa różne miejsca na tej samej stronie', () => {
+    const analysis = result(item('conflict', [1, 'Liczba stanowisk: 12'], [1, 'Limit: 80 godzin']));
+    expect(analysis.discrepancies).toHaveLength(1);
+  });
+
+  it('odrzuca sprzeczność między różnymi kwotami netto i brutto, ale zostawia tę samą kwotę nazwaną raz netto, raz brutto', () => {
+    expect(
+      result(item('conflict', [1, '500,00 zł netto'], [2, 'abonament 615,00 zł brutto']))
+        .discrepancies,
+    ).toEqual([]);
+    expect(
+      result(item('conflict', [1, '500,00 zł netto'], [2, 'Abonament 500,00 zł brutto']))
+        .discrepancies,
+    ).toHaveLength(1);
+  });
+
+  it('nadaje wagę i status według rodzaju, a najważniejsze pozycje ustawia pierwsze', () => {
+    const analysis = result(
+      item('amendment', [1, '500,00 zł netto'], [2, 'abonament 615,00 zł brutto']),
+      item('conflict', [1, 'Liczba stanowisk: 12'], [2, 'Liczba stanowisk: 14']),
+    );
+    expect(
+      analysis.discrepancies.map(({ id, kind, severity, status, subject }) => [
+        id,
+        kind,
+        severity,
+        status,
+        subject,
+      ]),
+    ).toEqual([
+      ['r1', 'conflict', 'high', 'needs_review', 'badana rzecz'],
+      ['r2', 'amendment', 'info', 'information', 'badana rzecz'],
+    ]);
+  });
+
+  it('łączy rozbieżność z kwotami, których cytaty leżą w tych samych miejscach', () => {
+    const analysis = build(
+      {
+        amounts: [
+          {
+            quote: 'Abonament w wysokości 500,00 zł netto',
+            value: 500,
+            currency: 'PLN',
+            context: 'abonament',
+            sourcePage: 1,
+          },
+          {
+            quote: 'Aneks: abonament 615,00 zł brutto',
+            value: 615,
+            currency: 'PLN',
+            context: 'abonament po aneksie',
+            sourcePage: 2,
+          },
+          {
+            quote: 'Abonament 500,00 zł brutto',
+            value: 500,
+            currency: 'PLN',
+            context: 'inne miejsce',
+            sourcePage: 2,
+          },
+        ],
+        dates: [],
+        discrepancies: [
+          item('amendment', [1, '500,00 zł netto'], [2, 'abonament 615,00 zł brutto']),
+        ],
+      },
+      doc,
+    );
+    expect(analysis.amounts.map((amount) => amount.id)).toEqual(['a1', 'a2', 'a3']);
+    expect(analysis.discrepancies[0].related).toEqual(['a1', 'a2']);
+  });
+});
+
+describe('buildAnalysis: termin z reguły i termin podany datą', () => {
+  const doc = [
+    pageWith(
+      1,
+      'Umowa zawarta 15.05.2025 r.\nZaliczka jest płatna w terminie 10 dni od dnia zawarcia umowy.',
+    ),
+    pageWith(2, 'Faktura zaliczkowa.\nTermin płatności: 30.05.2025'),
+  ];
+  const deadline = {
+    ruleQuote: 'w terminie 10 dni od dnia zawarcia umowy',
+    rulePage: 1,
+    amount: 10,
+    unit: 'day' as const,
+    startEvent: 'zawarcie umowy',
+    startDate: '2025-05-15',
+    startQuote: 'Umowa zawarta 15.05.2025 r.',
+    startPage: 1,
+    statedDate: '2025-05-30',
+    statedQuote: 'Termin płatności: 30.05.2025',
+    statedPage: 2,
+  };
+  const withDeadlines = (
+    deadlines: ModelResponse['deadlines'],
+    more: Partial<ModelResponse> = {},
+  ) => build({ amounts: [], dates: [], discrepancies: [], deadlines, ...more }, doc);
+
+  it('liczy termin z reguły i zgłasza różnicę z trzema źródłami oraz osobnym wyliczeniem', () => {
+    const analysis = withDeadlines([deadline]);
+    expect(analysis.discrepancies).toHaveLength(1);
+    expect(analysis.discrepancies[0]).toMatchObject({
+      kind: 'deadline',
+      severity: 'high',
+      status: 'needs_review',
+      calculation: { result: '2025-05-25' },
+    });
+    expect(analysis.discrepancies[0].sources.map((source) => source.page)).toEqual([1, 1, 2]);
+    expect(analysis.discrepancies[0].calculation?.basis).toContain('10 dni');
+    // Wyliczony dzień nie jest treścią dokumentu: nie trafia na listę dat ani do opisu.
+    expect(analysis.dates).toEqual([]);
+    expect(analysis.discrepancies[0].description).not.toMatch(/\d/);
+  });
+
+  it('nie zależy od oceny pary przez model: wystarczy lista terminów', () => {
+    // Pytanie o pary nie zgłosiło niczego (np. oceniło parę jako "same"), a różnica i tak jest.
+    expect(withDeadlines([deadline], { discrepancies: [] }).discrepancies[0].kind).toBe('deadline');
+  });
+
+  it('nie zgłasza terminu zgodnego z datą, ale liczy go jako sprawdzony', () => {
+    const agreeing = [pageWith(1, doc[0].text), pageWith(2, 'Termin płatności: 25.05.2025')];
+    const analysis = build(
+      {
+        amounts: [],
+        dates: [],
+        discrepancies: [],
+        deadlines: [
+          { ...deadline, statedDate: '2025-05-25', statedQuote: 'Termin płatności: 25.05.2025' },
+        ],
+      },
+      agreeing,
+    );
+    expect(analysis.discrepancies).toEqual([]);
+    expect(analysis.meta.consistencyCheck).toMatchObject({ deadlinesCompared: 1, rejected: 0 });
+  });
+
+  it('pomija termin, którego nie da się udowodnić cytatami albo policzyć', () => {
+    const analysis = withDeadlines([
+      { ...deadline, amount: 15 }, // w cytacie reguły nie ma liczby 15
+      { ...deadline, startDate: '2025-05-16' }, // cytat nie zawiera tej daty
+      { ...deadline, ruleQuote: deadline.statedQuote, rulePage: 2 }, // reguła i data to jedno miejsce
+      { ...deadline, statedQuote: 'Termin płatności: 31.05.2025' }, // cytatu nie ma w dokumencie
+      { ...deadline, unit: 'business_day' as const }, // dni roboczych nie liczymy
+    ]);
+    expect(analysis.discrepancies).toEqual([]);
+    expect(analysis.meta.consistencyCheck).toMatchObject({ deadlinesCompared: 0, rejected: 5 });
+  });
+
+  it('ten sam termin podany dwa razy daje jedną pozycję', () => {
+    const again = { ...deadline, startQuote: 'zawarta 15.05.2025' };
+    expect(withDeadlines([deadline, again]).discrepancies).toHaveLength(1);
+  });
+
+  it('gdy tę samą parę zgłosiły oba pytania, zostaje jedna pozycja z wyliczeniem', () => {
+    const conflict = {
+      kind: 'conflict' as const,
+      description: 'Dwa różne terminy zapłaty.',
+      sources: [
+        { page: 1, quote: 'w terminie 10 dni od dnia zawarcia umowy' },
+        { page: 2, quote: 'Termin płatności: 30.05.2025' },
+      ],
+    };
+    const analysis = withDeadlines([deadline], { discrepancies: [conflict] });
+    expect(analysis.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
+    expect(analysis.meta.consistencyCheck?.rejected).toBe(0);
+  });
+});
+
+describe('buildAnalysis: zakres kontroli i jawność pominięć', () => {
+  const asked = (
+    consistency: NonNullable<ModelResponse['consistency']>,
+    more: Partial<ModelResponse> = {},
+  ) => build({ discrepancies: [], deadlines: [], consistency, ...more });
+  const full = { parts: 1, pairsAnswered: 1, deadlinesAnswered: 1, timedOut: false, pairs: 7 };
+
+  it('pełna kontrola: status "completed" z liczbą porównanych par i bez ostrzeżenia', () => {
+    const analysis = asked(full);
+    expect(analysis.meta.consistencyCheck).toMatchObject({ status: 'completed', pairsCompared: 7 });
+    expect(types(analysis)).not.toContain('discrepancies_not_checked');
+    expect(types(analysis)).not.toContain('discrepancies_partial');
+  });
+
+  it('rozróżnia przekroczenie czasu, błąd i kontrolę częściową', () => {
+    const none = { ...full, pairsAnswered: 0, deadlinesAnswered: 0, pairs: 0 };
+    const timeout = asked({ ...none, timedOut: true }, { discrepancies: null, deadlines: null });
+    expect(timeout.meta.consistencyCheck?.status).toBe('timeout');
+    expect(
+      timeout.findings.find((item) => item.type === 'discrepancies_not_checked')?.description,
+    ).toContain('nie zdążył');
+    const skipped = asked(none, { discrepancies: null, deadlines: null });
+    expect(skipped.meta.consistencyCheck?.status).toBe('skipped');
+    expect(types(skipped)).toContain('discrepancies_not_checked');
+    const partial = asked({ ...full, deadlinesAnswered: 0 }, { deadlines: null });
+    expect(partial.meta.consistencyCheck?.status).toBe('partial');
+    expect(types(partial)).toContain('discrepancies_partial');
+  });
+
+  it('długi dokument sprawdzany fragmentami ma najwyżej status "partial"', () => {
+    const analysis = asked({ ...full, parts: 3, pairsAnswered: 3, deadlinesAnswered: 3 });
+    expect(analysis.meta.consistencyCheck).toMatchObject({ status: 'partial', parts: 3 });
+    expect(
+      analysis.findings.find((item) => item.type === 'discrepancies_partial')?.description,
+    ).toContain('3 fragmentach');
+  });
+
+  it('odpowiedź starszego serwera bez pola "consistency" nie udaje pełnej kontroli', () => {
+    expect(build({ discrepancies: [] }).meta.consistencyCheck?.status).toBe('partial');
+    expect(build().meta.consistencyCheck?.status).toBe('skipped');
+  });
+
+  it('oddziela powtórzenia od wartości odrzuconych i mówi o pozycjach niepełnych', () => {
+    const analysis = build({
+      amounts: [
+        response.amounts[0],
+        response.amounts[0], // dokładne powtórzenie
+        { ...response.amounts[1], value: 777_777, quote: 'kwoty nie ma w dokumencie' },
+      ],
+      incompleteItems: 2,
+    });
+    expect(analysis.meta.omitted).toEqual({
+      notInDocument: 1,
+      notMoney: 0,
+      incomplete: 2,
+      duplicates: 1,
+    });
+    expect(analysis.findings.find((item) => item.type === 'omitted_values')?.description).toContain(
+      ': 1.',
+    );
+    expect(
+      analysis.findings.find((item) => item.type === 'incomplete_items')?.description,
+    ).toContain(': 2.');
+  });
+
+  it('ostrzega, gdy model nie podał żadnej daty, a w dokumencie daty są', () => {
+    const dated = [
+      pageWith(1, 'Zawarto 15.05.2025. Start 01.06.2025. Koniec 31.12.2025. Cena 100,00 zł.'),
+    ];
+    expect(types(build({ amounts: [], dates: [] }, dated))).toContain('dates_missing');
+    expect(types(build({ amounts: [], dates: [] }))).not.toContain('dates_missing');
+    expect(types(build({}, dated))).not.toContain('dates_missing');
+  });
+
+  it('informuje, gdy lista kwot osiągnęła limit długości', () => {
+    const amounts = Array.from({ length: 35 }, () => response.amounts[0]);
+    expect(types(asked(full, { amounts }))).toContain('list_limit');
+    expect(types(asked(full))).not.toContain('list_limit');
+  });
+
+  it('otwiera wynik zapisany przed dodaniem nowych pól', () => {
+    const { meta, ...rest } = build({ discrepancies: [] });
+    const { consistencyCheck, omitted, ...oldMeta } = meta;
+    const old = {
+      ...rest,
+      meta: oldMeta,
+      amounts: rest.amounts.map(({ value, currency, context, quote, sourcePage }) => ({
+        value,
+        currency,
+        context,
+        quote,
+        sourcePage,
+        sourceType: 'text',
+        verified: true,
+      })),
+      discrepancies: [
+        {
+          kind: 'conflict',
+          description: 'Stary wpis.',
+          sources: [
+            { page: 1, quote: 'a' },
+            { page: 2, quote: 'b' },
+          ],
+        },
+      ],
+    };
+    expect(consistencyCheck && omitted && rest.amounts[0].id).toBeTruthy();
+    const opened = AnalysisSchema.parse(old);
+    expect(opened.amounts[0]).toMatchObject({ id: '', contextIssue: null });
+    expect(opened.discrepancies[0]).toMatchObject({
+      severity: 'info',
+      related: [],
+      calculation: null,
+    });
   });
 });

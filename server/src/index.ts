@@ -98,6 +98,8 @@ async function handleAnalyze(
       chunks,
       calls,
       discrepancies: result.discrepancies?.length,
+      deadlines: result.deadlines?.length,
+      pairs: result.consistency?.pairs,
     },
   };
 }

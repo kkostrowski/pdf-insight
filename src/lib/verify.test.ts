@@ -3,7 +3,14 @@ import {
   currenciesIn,
   currencyAgrees,
   dateCandidates,
+  basisClash,
+  clausesAt,
+  currenciesBeside,
   findQuote,
+  findQuotes,
+  sameWording,
+  textAround,
+  wordsBeside,
   hasNumber,
   numberCandidates,
   usesMonthFirstDates,
@@ -125,8 +132,74 @@ describe('findQuote', () => {
     expect(findQuote(`A1 start ${'x '.repeat(300)} 3 400,00 zł`, 'A1 … 3 400,00 zł')).toBeNull(); // za daleko
   });
 
-  it('zwraca cytat z najbliższym otoczeniem', () => {
-    expect(findQuote('Hosting: 730 USD rocznie', 'Hosting: 730')).toContain('USD');
+  it('podaje położenie cytatu na stronie i jego najbliższe otoczenie', () => {
+    const page = 'Hosting: 730 USD rocznie';
+    const match = findQuote(page, 'Hosting: 730');
+    expect(match).toEqual({ start: 0, end: 12 });
+    expect(textAround(page, match!)).toContain('USD');
+  });
+
+  it('znajduje każde wystąpienie cytatu osobno', () => {
+    const page = 'Opłata 90,00 zł netto za sztukę.\nRazem: opłata 90,00 zł netto.';
+    const matches = findQuotes(page, '90,00 zł netto');
+    expect(matches).toHaveLength(2);
+    expect(matches[0].end).toBeLessThanOrEqual(matches[1].start);
+    expect(page.slice(matches[1].start, matches[1].end)).toBe('90,00 zł netto');
+  });
+
+  it('znajduje cytat mimo znaku przypisu doklejonego do ostatniego słowa', () => {
+    expect(
+      findQuote('Pakiet kosztuje 5 PLN netto¹. Od drugiego miesiąca', '5 PLN netto'),
+    ).not.toBeNull();
+  });
+
+  it('podaje słowa stojące tuż obok cytatu', () => {
+    const page = 'Zamawiający zapłaci zaliczkę w terminie 10 dni.';
+    expect(wordsBeside(page, findQuote(page, 'zapłaci zaliczkę w terminie')!)).toEqual({
+      before: 'zamawiający',
+      after: '10',
+    });
+  });
+});
+
+describe('clausesAt', () => {
+  const page =
+    'Opłata wynosi 400,00 zł netto do dnia 30 czerwca 2025 r., a od dnia 1 lipca 2025 r.\n' +
+    'w wysokości 450,00 zł netto (553,50 zł brutto). Strony ustalają termin.\n' +
+    'Tabela\nA1 Analiza 10.01.2025 1 000,00 zł\nA2 Wdrożenie 20.02.2025 2 000,00 zł';
+
+  it('dzieli zdanie na części: data należy do kwoty z tej samej części', () => {
+    const clauses = clausesAt(
+      page,
+      findQuote(page, 'do dnia 30 czerwca 2025 r., a od dnia 1 lipca 2025 r.')!,
+    );
+    expect(clauses).toHaveLength(2);
+    expect(clauses[0]).toContain('400,00');
+    expect(clauses[0]).not.toContain('450,00');
+    expect(clauses[1]).toContain('450,00');
+    expect(clauses[1]).not.toContain('553,50'); // nawias to osobna część
+  });
+
+  it('nie dzieli zdania na końcu wiersza, a wiersz tabeli traktuje osobno', () => {
+    expect(clausesAt(page, findQuote(page, '1 lipca 2025')!)[0]).toContain('450,00 zł netto');
+    const row = clausesAt(page, findQuote(page, '2 000,00 zł')!);
+    expect(row).toEqual(['A2 Wdrożenie 20.02.2025 2 000,00 zł']);
+  });
+});
+
+describe('sameWording / basisClash', () => {
+  it('rozpoznaje to samo sformułowanie, także gdy jedno zawiera drugie', () => {
+    expect(sameWording('90,00 zł netto', 'opłata 90,00 zł netto.')).toBe(true);
+    expect(sameWording('90,00 zł netto', '95,00 zł netto')).toBe(false);
+    expect(sameWording('w ciągu 10 dni', 'w ciągu 10 dni roboczych')).toBe(true);
+  });
+
+  it('wskazuje sprzeczne podstawy: netto i brutto, miesiąc i rok', () => {
+    expect(basisClash('cena netto', '123,00 zł brutto')).toEqual(['netto', 'brutto']);
+    expect(basisClash('opłata miesięczna', '600 EUR rocznie')).toEqual(['za miesiąc', 'za rok']);
+    expect(basisClash('monthly fee', 'per year')).toEqual(['za miesiąc', 'za rok']);
+    expect(basisClash('cena netto', '100,00 zł netto (123,00 zł brutto)')).toBeNull();
+    expect(basisClash('cena', '123,00 zł brutto')).toBeNull();
   });
 });
 
@@ -141,20 +214,40 @@ describe('currenciesIn / currencyAgrees', () => {
   });
 
   it('nie potwierdza waluty innej niż ta przy liczbie', () => {
-    expect(currencyAgrees('EUR', ['Hosting 730 USD'])).toBe(false);
-    expect(currencyAgrees('USD', ['Hosting 730 USD'])).toBe(true);
-    expect(currencyAgrees('USD', ['Total $1,200.00'])).toBe(true);
+    expect(currencyAgrees('EUR', 730, ['Hosting 730 USD'])).toBe(false);
+    expect(currencyAgrees('USD', 730, ['Hosting 730 USD'])).toBe(true);
+    expect(currencyAgrees('USD', 1200, ['Total $1,200.00'])).toBe(true);
+  });
+
+  it('w cytacie z dwiema walutami przypisuje liczbie tę, która stoi przy niej', () => {
+    const quote = 'Serwer 730 USD, wsparcie 4 100 EUR';
+    expect([...currenciesBeside(quote, 730)]).toEqual(['USD']);
+    expect(currencyAgrees('USD', 730, [quote])).toBe(true);
+    expect(currencyAgrees('EUR', 4100, [quote])).toBe(true);
+    expect(currencyAgrees('EUR', 730, [quote])).toBe(false);
+    expect(currencyAgrees('USD', 4100, [quote])).toBe(false);
+  });
+
+  it('rozumie walutę zapisaną przed liczbą i za mnożnikiem', () => {
+    expect(currencyAgrees('USD', 730, ['USD 730, EUR 4 100'])).toBe(true);
+    expect(currencyAgrees('EUR', 730, ['USD 730, EUR 4 100'])).toBe(false);
+    expect(currencyAgrees('PLN', 4_200_000, ['budżet 4,2 mln zł'])).toBe(true);
+  });
+
+  it('nie zgaduje, gdy przy liczbie nie ma waluty, a w cytacie są dwie', () => {
+    expect(currencyAgrees('EUR', 500, ['kwota 500 (płatne w EUR lub USD)'])).toBe(false);
   });
 
   it('gdy cytat nie nazywa waluty, bierze ją z otoczenia', () => {
-    expect(currencyAgrees('USD', ['Hosting 730', ' Hosting 730 USD rocznie '])).toBe(true);
-    expect(currencyAgrees('EUR', ['Hosting 730', ' Hosting 730 USD rocznie '])).toBe(false);
+    expect(currencyAgrees('USD', 730, ['Hosting 730', ' Hosting 730 USD rocznie '])).toBe(true);
+    expect(currencyAgrees('EUR', 730, ['Hosting 730', ' Hosting 730 USD rocznie '])).toBe(false);
   });
 
   it('z nagłówka strony przejmuje walutę tylko wtedy, gdy jest jedyna', () => {
     const row = '55,00 23% 12,65';
-    expect(currencyAgrees('PLN', [row, row, 'Faktura. Kwoty w PLN.\n55,00 23% 12,65'])).toBe(true);
-    expect(currencyAgrees('PLN', [row, row, 'Kwoty w PLN lub EUR.\n55,00 23% 12,65'])).toBe(false);
-    expect(currencyAgrees('PLN', [row, row, row, row])).toBe(false);
+    const agrees = (page: string) => currencyAgrees('PLN', 55, [row, row, page]);
+    expect(agrees('Faktura. Kwoty w PLN.\n55,00 23% 12,65')).toBe(true);
+    expect(agrees('Kwoty w PLN lub EUR.\n55,00 23% 12,65')).toBe(false);
+    expect(currencyAgrees('PLN', 55, [row, row, row, row])).toBe(false);
   });
 });

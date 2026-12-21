@@ -40,3 +40,7 @@ export const CHUNK_CHARS = 60_000;
  * żeby żadne nie przekroczyło limitu rozmiaru po stronie serwera.
  */
 export const OCR_BATCH_CHARS = 6_000_000;
+
+/** Najwięcej kwot i dat, o które prosimy model. Gdy lista sięga limitu, mówimy o tym w wyniku. */
+export const MAX_AMOUNTS = 35;
+export const MAX_DATES = 30;

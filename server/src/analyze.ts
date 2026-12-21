@@ -4,11 +4,14 @@ import {
   CheckSchema,
   ChecksSchema,
   ChunkDescriptionSchema,
+  DeadlineSchema,
+  DeadlinesSchema,
   DescriptionSchema,
   DISCREPANCY_KINDS,
-  NumbersSchema,
+  NumbersAnswerSchema,
   OverviewSchema,
   type ChunkResponse,
+  type Deadline,
   type ModelResponse,
   type PageText,
   type ReportedDiscrepancy,
@@ -17,6 +20,7 @@ import { HttpError } from './http';
 import { llmProvider } from './providers';
 import type { ChatMessage } from './providers/types';
 import {
+  buildDeadlineMessages,
   buildDescriptionMessages,
   buildDiscrepancyMessages,
   buildLanguageFixMessages,
@@ -24,14 +28,15 @@ import {
   buildOverviewMessages,
 } from './prompt';
 
-/** Ile fragmentów długiego dokumentu analizujemy naraz (każdy to trzy pytania do modelu). */
+/** Ile fragmentów długiego dokumentu analizujemy naraz (każdy to cztery pytania do modelu). */
 const CHUNK_CONCURRENCY = 4;
 
 /**
- * Jak długo, licząc od zadania pytań, czekamy na odpowiedź o rozbieżnościach (zwykle ok. 7 s).
- * To dodatek do wymagań briefu, więc nie może opóźnić wyniku ponad limit 30 sekund.
+ * Jak długo, licząc od zadania pytań, czekamy na odpowiedzi o rozbieżnościach i terminach
+ * (zwykle ok. 7 s i ok. 1 s). To dodatek do wymagań briefu, więc nie może opóźnić wyniku
+ * ponad limit 30 sekund.
  */
-const DISCREPANCY_WAIT_MS = 15_000;
+const CONSISTENCY_WAIT_MS = 15_000;
 
 /**
  * Funkcja pytająca model; "reasoning" = czy model ma się namyślać.
@@ -181,7 +186,20 @@ function uniqueTexts(items: string[]): string[] {
  */
 export function mergeChunks(
   chunks: ChunkResponse[],
-): Pick<ModelResponse, 'entities' | 'amounts' | 'dates' | 'discrepancies' | 'aiInstructionPages'> {
+): Pick<
+  ModelResponse,
+  | 'entities'
+  | 'amounts'
+  | 'dates'
+  | 'incompleteItems'
+  | 'discrepancies'
+  | 'deadlines'
+  | 'consistency'
+  | 'aiInstructionPages'
+> {
+  const checks = chunks.flatMap((chunk) => (chunk.consistency ? [chunk.consistency] : []));
+  const sum = (pick: (check: (typeof checks)[number]) => number) =>
+    checks.reduce((total, check) => total + pick(check), 0);
   return {
     entities: {
       organizations: uniqueTexts(chunks.flatMap((chunk) => chunk.entities.organizations)),
@@ -189,10 +207,22 @@ export function mergeChunks(
     },
     amounts: chunks.flatMap((chunk) => chunk.amounts),
     dates: chunks.flatMap((chunk) => chunk.dates),
+    incompleteItems: chunks.reduce((total, chunk) => total + (chunk.incompleteItems ?? 0), 0),
     // Gdy żaden fragment nie dostał odpowiedzi o rozbieżnościach, lista jest "niesprawdzona".
     discrepancies: chunks.some((chunk) => chunk.discrepancies)
       ? chunks.flatMap((chunk) => chunk.discrepancies ?? [])
       : null,
+    deadlines: chunks.some((chunk) => chunk.deadlines)
+      ? chunks.flatMap((chunk) => chunk.deadlines ?? [])
+      : null,
+    // Każdy fragment był sprawdzany osobno: sumujemy, ile pytań doczekało się odpowiedzi.
+    consistency: {
+      parts: chunks.length,
+      pairsAnswered: sum((check) => check.pairsAnswered),
+      deadlinesAnswered: sum((check) => check.deadlinesAnswered),
+      timedOut: checks.some((check) => check.timedOut),
+      pairs: sum((check) => check.pairs),
+    },
     aiInstructionPages: [...new Set(chunks.flatMap((chunk) => chunk.aiInstructionPages ?? []))],
   };
 }
@@ -209,23 +239,33 @@ export function toDiscrepancies(checks: unknown[]): ReportedDiscrepancy[] {
     const item = parsed.data;
     const kind = DISCREPANCY_KINDS.find((known) => known === item.relation);
     // Opis jest obowiązkowy w wyniku. Gdy model go pominął, zostaje nazwa porównywanej rzeczy.
-    const description = item.description?.trim() || item.subject?.trim();
+    const subject = item.subject?.trim() || null;
+    const description = item.description?.trim() || subject;
     const sources = [
       { page: item.firstPage, quote: item.firstQuote },
       { page: item.secondPage, quote: item.secondQuote },
     ];
-    return kind && description ? [{ kind, description, sources }] : [];
+    return kind && description ? [{ kind, subject, description, sources }] : [];
+  });
+}
+
+/** Zostawia z listy terminów tylko pozycje kompletne (wszystkie strony, cytaty i daty). */
+export function toDeadlines(items: unknown[]): Deadline[] {
+  return items.flatMap((entry) => {
+    const parsed = DeadlineSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
   });
 }
 
 /**
  * Analizuje jeden kawałek tekstu (cały krótki dokument albo fragment długiego)
- * trzema pytaniami zadanymi równocześnie:
+ * czterema pytaniami zadanymi równocześnie:
  *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują),
  *  - kwoty i daty, bez namysłu, ale z obowiązkowym cytatem z dokumentu,
- *  - rozbieżności w treści, bez namysłu, ale z krótkim sprawdzeniem zapisanym przy każdej parze.
+ *  - rozbieżności w treści, bez namysłu, ale z krótkim sprawdzeniem zapisanym przy każdej parze,
+ *  - terminy podane regułą i datą, bez namysłu (model wskazuje fragmenty, liczy przeglądarka).
  * Czeka się na najdłuższą odpowiedź, a nie na sumę. Zmierzone na 12-stronicowej umowie:
- * ok. 7–10 s zamiast 25–30 s przy jednym pytaniu, bez błędnych wartości.
+ * ok. 10 s zamiast 25–30 s przy jednym pytaniu, bez błędnych wartości.
  */
 async function analyzePart<D extends { language: string; aiInstructionPages?: number[] }>(
   pages: PageText[],
@@ -233,15 +273,20 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
   fragment: boolean,
   ask: Ask,
 ) {
-  // Pytanie o rozbieżności to dodatek: jego błąd albo spóźnienie nie może zepsuć analizy,
-  // więc zamieniamy je na "nie sprawdzono" (null).
-  const discrepancyAnswer = askForJson(ChecksSchema, buildDiscrepancyMessages(pages), ask, false)
-    .then((answer) => toDiscrepancies(answer.checks))
-    .catch(() => null);
-  const tooLate = new Promise<null>((resolve) => setTimeout(resolve, DISCREPANCY_WAIT_MS, null));
+  // Dwa ostatnie pytania to dodatek: błąd albo spóźnienie żadnego z nich nie może zepsuć
+  // analizy. Zamiast odpowiedzi dostajemy wtedy 'failed' albo 'timeout'.
+  const tooLate = new Promise<'timeout'>((resolve) =>
+    setTimeout(resolve, CONSISTENCY_WAIT_MS, 'timeout'),
+  );
+  const pairsAnswer = askForJson(ChecksSchema, buildDiscrepancyMessages(pages), ask, false)
+    .then((answer) => answer.checks)
+    .catch(() => 'failed' as const);
+  const deadlinesAnswer = askForJson(DeadlinesSchema, buildDeadlineMessages(pages), ask, false)
+    .then((answer) => toDeadlines(answer.deadlines))
+    .catch(() => 'failed' as const);
   const [description, firstNumbers] = await Promise.all([
     askForJson(descriptionSchema, buildDescriptionMessages(pages, fragment), ask, true),
-    askForJson(NumbersSchema, buildNumbersMessages(pages), ask, false),
+    askForJson(NumbersAnswerSchema, buildNumbersMessages(pages), ask, false),
   ]);
   // Pytanie o liczby samo ustala język dokumentu. Gdy wyszedł mu inny niż pytaniu o opis
   // (które odpowiada z namysłem), prosimy raz o przepisanie opisów kwot i dat w tym języku.
@@ -249,16 +294,29 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
   const numbers =
     firstNumbers.language && firstNumbers.language !== description.language
       ? await askForJson(
-          NumbersSchema,
+          NumbersAnswerSchema,
           buildLanguageFixMessages(pages, JSON.stringify(firstNumbers), description.language),
           ask,
           false,
         )
       : firstNumbers;
+  const pairs = await Promise.race([pairsAnswer, tooLate]);
+  const deadlines = await Promise.race([deadlinesAnswer, tooLate]);
   return {
     ...numbers,
     ...description,
-    discrepancies: await Promise.race([discrepancyAnswer, tooLate]),
+    discrepancies: Array.isArray(pairs) ? toDiscrepancies(pairs) : null,
+    deadlines: Array.isArray(deadlines) ? deadlines : null,
+    consistency: {
+      parts: 1,
+      pairsAnswered: Array.isArray(pairs) ? 1 : 0,
+      deadlinesAnswered: Array.isArray(deadlines) ? 1 : 0,
+      timedOut: pairs === 'timeout' || deadlines === 'timeout',
+      // Liczymy tylko pary kompletne: niepełnej model w istocie nie porównał.
+      pairs: Array.isArray(pairs)
+        ? pairs.filter((pair) => CheckSchema.safeParse(pair).success).length
+        : 0,
+    },
     // Tekst skierowany do AI mogło zauważyć każde z dwóch pytań: łączymy obie listy stron.
     aiInstructionPages: [
       ...new Set([

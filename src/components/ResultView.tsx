@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Analysis, Discrepancy } from '../../shared/schema';
+import type { Analysis } from '../../shared/schema';
 import { downloadJson, formatAmount, formatDate, formatSource, toJsonText } from '../lib/format';
+import { DISCREPANCY_LABELS, DiscrepancySection, ImportantIssues } from './Discrepancies';
 
 interface Props {
   analysis: Analysis;
@@ -9,17 +10,19 @@ interface Props {
   onRetry: (() => void) | null;
 }
 
-/** Polskie nazwy rodzajów rozbieżności. */
-const DISCREPANCY_LABELS: Record<Discrepancy['kind'], string> = {
-  conflict: 'Sprzeczność',
-  amendment: 'Zmiana warunków',
-  approximation: 'Przybliżenie',
-  reading_error: 'Możliwy błąd odczytu',
-};
-
 /** Znacznik przy wartości, której kod nie odnalazł na wskazanej stronie dokumentu. */
 function Unverified() {
   return <span className="badge warn">Niepotwierdzone</span>;
+}
+
+/** Uwaga pod opisem pozycji, gdy opis wymienia coś, czego dokument nie podaje w tym miejscu. */
+function ContextIssue({ issue }: { issue: string | null }) {
+  if (!issue) return null;
+  return (
+    <span className="issue">
+      <strong>Opis do sprawdzenia.</strong> {issue}
+    </span>
+  );
 }
 
 /**
@@ -32,11 +35,28 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const jsonBox = useRef<HTMLPreElement>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  // Części dokumentu nie udało się odczytać lub porównać z obrazem: wtedy warto spróbować ponownie.
-  const incomplete = meta.pagesOcrFailed.length > 0 || meta.pagesUnreadable.length > 0;
+  // Czy lista rozbieżności jest rozwinięta w całości (domyślnie widać pierwsze pozycje).
+  const [showAll, setShowAll] = useState(false);
+  // Wynik jest niepełny (nieodczytane strony, awaria OCR albo urwana odpowiedź modelu):
+  // wtedy pod ostrzeżeniami jest przycisk ponowienia analizy.
+  const incomplete =
+    meta.pagesOcrFailed.length > 0 ||
+    meta.pagesUnreadable.length > 0 ||
+    findings.some((finding) => finding.type === 'dates_missing');
   const json = toJsonText(analysis);
   const warnings = findings.filter((finding) => finding.severity === 'warning');
   const notes = findings.filter((finding) => finding.severity === 'info');
+  const important = analysis.discrepancies.filter((item) => item.severity === 'high');
+
+  /** Odnośniki z wiersza tabeli do rozbieżności, które dotyczą tej kwoty albo daty. */
+  const linksFor = (id: string) =>
+    analysis.discrepancies
+      .filter((item) => id !== '' && item.related.includes(id))
+      .map((item) => (
+        <a key={item.id} className="issue" href={`#${item.id}`} onClick={() => setShowAll(true)}>
+          {DISCREPANCY_LABELS[item.kind]}: zobacz rozbieżność
+        </a>
+      ));
 
   // Po pokazaniu wyniku przenosimy fokus na nagłówek: użytkownik klawiatury
   // i czytnika ekranu od razu wie, że analiza się zakończyła.
@@ -115,6 +135,8 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
         </section>
       )}
 
+      <ImportantIssues items={important} onOpen={() => setShowAll(true)} />
+
       <section className="card" aria-labelledby="summary-title">
         <h2 id="summary-title">Podsumowanie</h2>
         <p>{analysis.summary}</p>
@@ -126,35 +148,18 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
         </ul>
       </section>
 
-      {analysis.discrepancies.length > 0 && (
-        <section className="card" aria-labelledby="discrepancies-title">
-          <h2 id="discrepancies-title">Rozbieżności w treści</h2>
-          <p className="muted small">
-            Miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis
-            zmienia wcześniejszy. Listę wskazał model AI: może być niepełna, a ocena może być
-            błędna. Każdy cytat został odnaleziony na podanej stronie, więc pozycję można sprawdzić
-            w dokumencie.
-          </p>
-          <ul className="findings">
-            {analysis.discrepancies.map((item) => (
-              <li key={item.kind + item.description} className="finding">
-                <strong>{DISCREPANCY_LABELS[item.kind]}.</strong> {item.description}
-                <ul className="sources">
-                  {item.sources.map((source) => (
-                    <li key={`${source.page}-${source.quote}`}>
-                      <span className="muted small">s. {source.page}: </span>
-                      <span className="quote inline">„{source.quote}”</span>
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <DiscrepancySection
+        analysis={analysis}
+        showAll={showAll}
+        onShowAll={() => setShowAll(true)}
+      />
 
       <section className="card" aria-labelledby="amounts-title">
         <h2 id="amounts-title">Kwoty</h2>
+        <p className="muted small">
+          Wartość, walutę i stronę aplikacja sprawdza z cytatem. Opis („Czego dotyczy”) pisze model
+          AI.
+        </p>
         {analysis.amounts.length === 0 ? (
           <p className="muted">W dokumencie nie znaleziono kwot.</p>
         ) : (
@@ -169,7 +174,10 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
               </thead>
               <tbody>
                 {analysis.amounts.map((amount, index) => (
-                  <tr key={`${amount.value}-${amount.currency}-${index}`}>
+                  <tr
+                    key={`${amount.value}-${amount.currency}-${index}`}
+                    id={amount.id || undefined}
+                  >
                     <td className="nowrap">
                       {formatAmount(amount.value, amount.currency)}
                       {!amount.verified && <Unverified />}
@@ -177,6 +185,8 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
                     <td>
                       {amount.context}
                       {amount.quote && <span className="quote">„{amount.quote}”</span>}
+                      <ContextIssue issue={amount.contextIssue} />
+                      {linksFor(amount.id)}
                     </td>
                     <td className="nowrap muted">
                       {formatSource(amount.sourcePage, amount.sourceType)}
@@ -205,7 +215,7 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
               </thead>
               <tbody>
                 {analysis.dates.map((date, index) => (
-                  <tr key={`${date.date}-${index}`}>
+                  <tr key={`${date.date}-${index}`} id={date.id || undefined}>
                     <td className="nowrap">
                       {formatDate(date.date)}
                       {!date.verified && <Unverified />}
@@ -213,6 +223,8 @@ export function ResultView({ analysis, onReset, onRetry }: Props) {
                     <td>
                       {date.context}
                       {date.quote && <span className="quote">„{date.quote}”</span>}
+                      <ContextIssue issue={date.contextIssue} />
+                      {linksFor(date.id)}
                     </td>
                     <td className="nowrap muted">
                       {formatSource(date.sourcePage, date.sourceType)}

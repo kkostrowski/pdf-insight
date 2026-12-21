@@ -486,3 +486,36 @@ th {
 .quote.inline {
   display: inline;
 }
+
+/* Rozbieżności: czerwony pasek dla sprzeczności i niezgodnych terminów, żółty dla pozostałych do sprawdzenia */
+.finding.high {
+  border-color: var(--error-border);
+  background: #fff3f2;
+}
+
+.finding.medium {
+  border-left-color: var(--warn-border);
+}
+
+/* Uwaga do opisu kwoty lub daty i odnośnik do powiązanej rozbieżności */
+.issue {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.85rem;
+  color: #6b4406;
+}
+
+a.issue {
+  color: var(--accent);
+}
+
+.note {
+  margin: 6px 0 0;
+}
+
+/* Pozycja, do której prowadzi kliknięty odnośnik */
+:target {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+  scroll-margin-top: 16px;
+}
