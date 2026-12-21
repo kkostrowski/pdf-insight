@@ -10,28 +10,30 @@ Zadanie rekrutacyjne na stanowisko Vibe Coder. Sposób pracy z AI opisuje [AI_LO
 
 ## Co potrafi
 
-| Wymaganie              | Realizacja                                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| F-01 Wgrywanie         | Przeciągnij i upuść albo przycisk wyboru pliku. Tylko PDF do 10 MB: plik musi mieć rozszerzenie `.pdf` albo typ `application/pdf`, a jego treść musi zaczynać się sygnaturą `%PDF-`. |
-| F-02 Tekst             | pdf.js w przeglądarce, w osobnym wątku (worker).                                                                                                                                     |
-| F-03 Podsumowanie      | 3–5 zdań w języku dokumentu. Liczby z podsumowania są porównywane z treścią dokumentu.                                                                                               |
-| F-04 Dane strukturalne | Schemat z briefu, walidowany przez Zod na serwerze i ponownie w przeglądarce, zanim cokolwiek zostanie pokazane.                                                                     |
-| F-05 Wynik             | Czytelny widok, podgląd JSON, kopiowanie, pobranie pliku `.json` (ten sam obiekt co w podglądzie).                                                                                   |
-| F-06 Stany             | Ekran startowy, postęp z prawdziwymi etapami i anulowaniem, błąd z ponowieniem.                                                                                                      |
-| F-07 Demo              | GitHub Pages, wdrażane przez GitHub Actions.                                                                                                                                         |
-| F-08 Długie dokumenty  | Powyżej 90 tys. znaków: podział na fragmenty na granicach stron, najwyżej 4 fragmenty naraz, scalenie list w kodzie, osobne podsumowanie.                                            |
-| F-09 Historia          | Ostatnie 10 analiz w `localStorage`, z możliwością wyczyszczenia.                                                                                                                    |
-| F-10 Skany (OCR)       | Strony bez warstwy tekstowej są odczytywane z obrazu.                                                                                                                                |
-| Dodatek                | Rozbieżności w treści: miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis zmienia wcześniejszy.                                                    |
+| Wymaganie              | Realizacja                                                                                                                                                                            |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F-01 Wgrywanie         | Przeciągnij i upuść albo przycisk wyboru pliku. Tylko PDF do 10 MB: plik musi mieć rozszerzenie `.pdf` albo typ `application/pdf`, a jego treść musi zaczynać się sygnaturą `%PDF-`.  |
+| F-02 Tekst             | pdf.js w przeglądarce, w osobnym wątku (worker).                                                                                                                                      |
+| F-03 Podsumowanie      | 3–5 zdań w języku dokumentu. Liczby z podsumowania są porównywane z treścią dokumentu.                                                                                                |
+| F-04 Dane strukturalne | Schemat z briefu, walidowany przez Zod na serwerze i ponownie w przeglądarce, zanim cokolwiek zostanie pokazane.                                                                      |
+| F-05 Wynik             | Czytelny widok, podgląd JSON, kopiowanie, pobranie pliku `.json` (ten sam obiekt co w podglądzie).                                                                                    |
+| F-06 Stany             | Ekran startowy, postęp z prawdziwymi etapami i anulowaniem, błąd z ponowieniem.                                                                                                       |
+| F-07 Demo              | GitHub Pages, wdrażane przez GitHub Actions.                                                                                                                                          |
+| F-08 Długie dokumenty  | Powyżej 90 tys. znaków: podział na fragmenty na granicach stron, najwyżej 4 fragmenty naraz, scalenie list w kodzie, osobne podsumowanie.                                             |
+| F-09 Historia          | Ostatnie 10 analiz w `localStorage`, z możliwością wyczyszczenia.                                                                                                                     |
+| F-10 Skany (OCR)       | Strony bez warstwy tekstowej są odczytywane z obrazu.                                                                                                                                 |
+| Dodatek                | Rozbieżności w treści: miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis zmienia wcześniejszy, oraz terminy, które program sam przelicza z reguły. |
 
 ### Pola dodane do schematu z briefu
 
 Brief pozwala dodawać pola. Żadnego pola z briefu nie usunąłem.
 
-- `amounts[]` i `dates[]`: `quote` (dosłowny cytat z dokumentu), `sourcePage`, `sourceType` (tekst, obraz albo oba) i `verified` (wynik kontroli w kodzie).
-- `discrepancies[]`: rodzaj (`conflict`, `amendment`, `approximation`, `reading_error`), opis i co najmniej dwa źródła (strona i cytat).
-- `meta`: wersja schematu, czas i tryb analizy, model, listy stron odczytanych z obrazu, porównanych, pominiętych i takich, przy których OCR zawiódł.
+- `amounts[]` i `dates[]`: `id` (np. `a3`, `d7`), `quote` (dosłowny cytat z dokumentu), `sourcePage`, `sourceType` (tekst, obraz albo oba), `verified` (wynik kontroli wartości w kodzie) i `contextIssue` (zastrzeżenie do opisu pozycji albo `null`).
+- `discrepancies[]`: `id`, rodzaj (`conflict`, `amendment`, `approximation`, `reading_error`, `deadline`), waga (`severity`), status (`needs_review` albo `information`), `subject`, opis, co najmniej dwa źródła (strona i cytat), `related` (identyfikatory powiązanych kwot i dat) oraz `calculation` (wynik wyliczenia programu z podstawą i założeniami; tylko przy terminach).
+- `meta`: wersja schematu (`1.2`), czas i tryb analizy, model, listy stron odczytanych z obrazu, porównanych, pominiętych i takich, przy których OCR zawiódł, `consistencyCheck` (jak daleko doszła kontrola spójności) i `omitted` (ile pozycji pominięto i z jakiego powodu).
 - `findings[]`: ostrzeżenia i informacje o przebiegu analizy.
+
+Wynik zapisany przez starszą wersję (bez tych pól) nadal otwiera się z historii.
 
 ## Jak to działa
 
@@ -44,7 +46,7 @@ Przeglądarka (GitHub Pages)                    Serwer (VPS, Node)            Do
 3. scalenie tekstu z układem,
    odsianie tekstu niewidocznego
 4.                       ── tekst stron ────►  /analyze  prompt, walidacja ─► model językowy
-                         ◄── sprawdzony JSON ─          (3 pytania równolegle)
+                         ◄── sprawdzony JSON ─          (4 pytania równolegle)
 5. kontrola kwot i dat z treścią,
    walidacja schematem, widok
 ```
@@ -80,9 +82,19 @@ server/src/providers/   adaptery dostawców AI (OCR i model językowy)
 
 Liczby są porównywane w całości („6320” nie pasuje do „163 200”), a data z kropkami jest czytana jako dzień.miesiąc.rok. Gdy model pomylił numer strony, a cytat stoi dokładnie na jednej innej stronie, kod poprawia numer.
 
-**Trzy pytania równolegle zamiast jednego.** Jedno pytanie o wszystko trwało 25–32 s, z czego większość to „namysł” modelu nad listą kwot i dat. Teraz równolegle idą trzy pytania: opis dokumentu (z lekkim namysłem), kwoty i daty (bez namysłu, ale z obowiązkowym cytatem) oraz rozbieżności. Czeka się na najdłuższą odpowiedź, a nie na sumę. W pomiarze część liczbowa bez cytatu dała błędną wartość w 5 z 5 prób, z cytatem w 0 z 5.
+**Potwierdzenie liczby to jeszcze nie potwierdzenie faktu.** Drugi audyt pokazał trzy przypadki, w których sama obecność wartości w cytacie dawała fałszywą pewność. Stąd trzy dodatkowe zasady:
 
-**Rozbieżności w treści.** Model wypisuje do 16 par fragmentów, które mówią o tej samej sprawie, i przy każdej najpierw zapisuje krótkie sprawdzenie, a dopiero potem ocenę. Większość par dostaje ocenę „zgodne” i odpada. Zostają cztery rodzaje: sprzeczność, zmiana warunków (np. aneks), przybliżenie i możliwy błąd odczytu skanu. Kod zostawia tylko pozycje, których oba cytaty odnalazł w dokumencie, i pokazuje najwyżej osiem. To pytanie jest dodatkiem: jeśli się nie uda albo potrwa ponad 15 s, wynik powstaje bez niego, z adnotacją. Wariant z „namysłem” modelu dawał podobną jakość, ale trwał 14–37 s, więc nie mieścił się w limicie 30 s.
+- Waluta musi stać przy tej liczbie, której dotyczy. W zapisie „serwer 250 USD, licencje 1 900 EUR” kwota 250 ma walutę USD; „250 EUR” zostaje niepotwierdzone.
+- Opis pozycji („czego dotyczy”) pisze model. Gdy opis wymienia inną datę albo liczbę niż te, które stoją w dokumencie w tej samej części zdania co wartość, pozycja zachowuje potwierdzenie wartości, ale dostaje adnotację „Opis do sprawdzenia” (pole `contextIssue`). Aplikacja nie udaje wtedy, że potwierdziła cały fakt.
+- Cytat skrócony przez model jest przyjmowany tylko wtedy, gdy pominięte słowo było inną formą tego samego wyrazu. Pominięcie słowa „netto”, przeczenia albo liczby unieważnia cytat.
+
+**Cztery pytania równolegle zamiast jednego.** Jedno pytanie o wszystko trwało 25–32 s, z czego większość to „namysł” modelu nad listą kwot i dat. Teraz równolegle idą cztery pytania: opis dokumentu (z lekkim namysłem), kwoty i daty (bez namysłu, ale z obowiązkowym cytatem), rozbieżności oraz terminy. Czeka się na najdłuższą odpowiedź, a nie na sumę. W pomiarze część liczbowa bez cytatu dała błędną wartość w 5 z 5 prób, z cytatem w 0 z 5. W długim dokumencie fragmenty są opisywane bez namysłu, a namysł dostaje tylko końcowe podsumowanie całości.
+
+**Rozbieżności w treści.** Model wypisuje do 16 par fragmentów, które mówią o tej samej sprawie, i przy każdej najpierw zapisuje krótkie sprawdzenie, a dopiero potem ocenę. Większość par dostaje ocenę „zgodne” i odpada. Zostają cztery rodzaje: sprzeczność, zmiana warunków (np. aneks), przybliżenie i możliwy błąd odczytu skanu. Kod zostawia pozycję tylko wtedy, gdy oba cytaty odnalazł w dwóch różnych miejscach dokumentu (dopasowanie zwraca stronę i zakres znaków, więc dwa cytaty z jednego zdania nie udają dwóch źródeł), gdy cytaty nie brzmią tak samo i gdy rzekoma sprzeczność nie polega na zestawieniu kwoty netto z brutto albo miesięcznej z roczną. To pytanie jest dodatkiem: jeśli się nie uda albo potrwa ponad 15 s, wynik powstaje bez niego, z adnotacją. Wariant z „namysłem” modelu dawał podobną jakość, ale trwał 14–37 s, więc nie mieścił się w limicie 30 s.
+
+**Terminy liczy program, nie model.** W testach porównawczych dwa różne modele zapisywały w notatce, że termin z reguły („14 dni od zawarcia umowy”) nie zgadza się z datą wydrukowaną w innym miejscu, po czym oceniały parę jako zgodną. Dlatego terminy mają osobne pytanie, w którym model niczego nie ocenia: wskazuje tylko zapis reguły, datę zdarzenia, od którego biegnie termin, i datę podaną wprost. Kod sprawdza wszystkie trzy cytaty, sam dolicza okres i zgłasza różnicę. Wyliczona data trafia do pola `calculation` razem z podstawą i założeniami, a nie na listę dat dokumentu, bo dokument jej nie zawiera. Aplikacja nie rozstrzyga, który zapis obowiązuje.
+
+**Wynik mówi, czego nie sprawdził.** Plik JSON zawiera wszystkie potwierdzone rozbieżności; limit ośmiu pozycji dotyczy tylko ekranu i ma przycisk „Pokaż pozostałe”. Pozycje wymagające sprawdzenia są pokazane nad podsumowaniem, z odnośnikami do cytatów, a kwoty i daty, których dotyczą, mają w tabelach odnośnik do rozbieżności. Pole `meta.consistencyCheck` podaje stan kontroli (`completed`, `partial`, `skipped`, `timeout`), liczbę porównanych par, liczbę par, w których model pominął cytat, liczbę przeliczonych terminów i liczbę wskazań odrzuconych przez kod. Pole `meta.omitted` rozdziela pominięte kwoty i daty na: spoza dokumentu, niebędące kwotą, niepełne i powtórzone. Zmiana wprowadzona aneksem ma status „informacja”, a nie „błąd”. Nie ma ręcznego oznaczania pozycji jako załatwionej: aplikacja wskazuje miejsca do sprawdzenia i na tym kończy.
 
 **Jedna ponowna próba.** Gdy odpowiedź modelu nie przechodzi walidacji, model dostaje opis błędu i jedną szansę na poprawę. Druga zła odpowiedź kończy się komunikatem błędu. Wyjątek: pojedyncza pozycja listy z pustym polem (model wpisuje `null`, gdy sam widzi, że w cytacie nie ma liczby) jest pomijana, a reszta odpowiedzi przechodzi zwykłą walidację. Bez tego około 2 analiz na 5 trwało dwa razy dłużej.
 
@@ -102,26 +114,28 @@ Liczby są porównywane w całości („6320” nie pasuje do „163 200”), a 
 
 ## Zmierzone wyniki
 
-Limit z briefu to 30 s na analizę. Pomiary na publicznym demo, w przeglądarce Chromium sterowanej automatem (Playwright). Czas całkowity liczę od wybrania pliku do pokazania wyniku: odczyt PDF, OCR, model i kontrola.
+Limit z briefu to 30 s na analizę. Pomiary na publicznym demo w obecnej wersji, w przeglądarce Chromium sterowanej automatem (Playwright). Czas całkowity liczę od wybrania pliku do pokazania wyniku: odczyt PDF, OCR, model i kontrola.
 
 | Dokument                                                | Czas całkowity                             |
 | ------------------------------------------------------- | ------------------------------------------ |
-| Umowa, 12 stron, w tym jedna strona-skan (5 przebiegów) | 16,8 s · 14,7 s · 16,2 s · 19,9 s · 16,3 s |
-| Faktura po angielsku, 1 strona (3 przebiegi)            | 6,0 s · 5,0 s · 5,0 s                      |
-| Krótka faktura, 26 słów                                 | 4,9 s                                      |
-| Oferta, 1 strona, dwie kolumny                          | 10,6 s                                     |
-| Sam skan, 1 strona                                      | 6,0 s                                      |
-| Skan ze stopką tekstową, 1 strona                       | 6,5 s                                      |
-| Raport po angielsku, 1 strona                           | 6,5 s                                      |
-| Dokument 60 stron, 219 tys. znaków (4 fragmenty)        | 25,1 s                                     |
+| Umowa, 12 stron, w tym jedna strona-skan (5 przebiegów) | 16,2 s · 16,8 s · 19,3 s · 16,8 s · 17,3 s |
+| Faktura po angielsku, 1 strona (3 przebiegi)            | 5,0 s · 5,5 s · 5,0 s                      |
+| Krótka faktura, 26 słów                                 | 5,0 s                                      |
+| Oferta, 1 strona, dwie kolumny                          | 8,5 s                                      |
+| Sam skan, 1 strona                                      | 7,5 s                                      |
+| Skan ze stopką tekstową, 1 strona                       | 6,0 s                                      |
+| Raport po angielsku, 1 strona                           | 7,5 s                                      |
+| Dokument 60 stron, 219 tys. znaków (3 przebiegi)        | 23,6 s · 21,5 s · 24,7 s                   |
 
-Sam etap modelu (trzy pytania równolegle) zajmował dla umowy 9,6–11,6 s, a OCR 12 stron 3,3–8,4 s. W trakcie prac nad tą wersją wykonałem na demo 20 przebiegów umowy; najdłuższy trwał 21,9 s. Niezależny audyt poprzedniej wersji zmierzył na produkcji 14,75–23,49 s w pięciu przebiegach.
+Sam etap modelu (cztery pytania równolegle) zajmował dla umowy 9,2–12,5 s, a OCR 12 stron 5,5–5,8 s. W trakcie prac nad tą wersją wykonałem na demo 19 pełnych przebiegów umowy; najdłuższy trwał 25,6 s (jedno z pytań wymagało wtedy drugiej próby, którą dopuszcza brief). Dokument 60-stronicowy przed ostatnią poprawką czasu zajął w jednym z dwóch przebiegów 32,1 s, czyli ponad limit. Po poprawce (fragmenty opisywane bez namysłu) siedem kolejnych przebiegów trwało od 21,5 do 27,6 s. Zapas dla tak długich dokumentów jest więc mały.
 
-W pięciu końcowych przebiegach umowy wynik zawierał każdą z 9 osób, 10 kwot i 7 dat, które uznałem za kluczowe w tym dokumencie, a ukryte polecenie dla AI nie trafiło do modelu. To nie znaczy, że lista jest zawsze kompletna: we wcześniejszych przebiegach tego dnia zdarzył się brak od jednej do trzech kluczowych kwot na liście. Po podniesieniu limitu listy i doprecyzowaniu polecenia komplet był w 24 z 24 prób samego pytania o liczby. Kwot i dat bez potwierdzenia cytatem było od 0 do 2 na przebieg.
+W pięciu końcowych przebiegach umowy wynik zawierał każdą z 9 osób, 10 kwot i 7 dat, które uznałem za kluczowe w tym dokumencie, a ukryte polecenie dla AI nie trafiło do modelu. Kwot i dat bez potwierdzenia cytatem było od 0 do 3 na przebieg; przy ręcznym przeglądzie były to pozycje, w których model podał cytat inny niż dosłowny albo cytat bez samej wartości.
 
-Rozbieżności: w tych pięciu przebiegach aplikacja pokazała od 2 do 5 pozycji, łącznie 21. Przy ręcznym przeglądzie 17 było trafnych, a 4 wątpliwe albo błędnie opisane (np. model źle policzył wiersze tabeli). Dwie zmiany wprowadzone aneksem pojawiły się w każdym przebiegu, pozostałe pozycje w części przebiegów. Na pozostałych dokumentach testowych (faktury, raport, skany, dokument z poleceniem dla AI) lista była pusta. W ofercie pojawiła się jedna pozycja, którą uznałem za zasadną.
+Rozbieżności w tych pięciu przebiegach: od 3 do 5 pozycji, łącznie 19. Przy ręcznym przeglądzie wszystkie wskazywały rzeczywiste miejsca w dokumencie; jedna miała nieprecyzyjną nazwę. W pięciu wcześniejszych przebiegach tej samej wersji kontroli było 23 pozycji, z czego 2 uznałem za wątpliwe. Niezgodny termin płatności (reguła i data z faktury) pojawił się we wszystkich 15 zapisanych przebiegach umowy na demo: 14 razy z wyliczeniem programu, raz jako zwykła sprzeczność wskazana przez model, bo odpowiedź na pytanie o terminy została wtedy odrzucona przez kontrolę w kodzie (przyczyny nie udało mi się odtworzyć). Samo pytanie o terminy dało poprawną parę w 33 z 33 prób poza demo. Dwie zmiany wprowadzone aneksem pojawiały się prawie zawsze, pozostałe pozycje w części przebiegów. Na pozostałych dokumentach testowych (faktury, oferta, raport, skany, dokument z poleceniem dla AI) lista była pusta i nie było przeliczonych terminów. Adnotacja „Opis do sprawdzenia” pojawiła się w 3 z 15 zapisanych przebiegów umowy, po jednej pozycji; opisy były wtedy poprawne albo dyskusyjne, więc traktuję ją jako ostrożną wskazówkę, a nie wykryty błąd.
 
-Sprawdzone ręcznie i automatem: plik inny niż PDF, plik ponad 10 MB, PDF z hasłem, PDF uszkodzony, dokument prawie pusty, niedostępny backend z udanym ponowieniem, awaria OCR dla dokumentu tekstowego (ostrzeżenie i przycisk ponowienia) i dla skanu (błąd z ponowieniem), przekroczony limit żądań, odpowiedź niezgodna ze schematem, anulowanie analizy i start kolejnej (spóźniona odpowiedź nie nadpisuje wyniku), otwarcie z historii wyniku zapisanego przez starszą wersję, zgodność pobranego pliku z podglądem JSON, obsługa klawiaturą, szerokość 360 px.
+Trzy przypadki z drugiego audytu (data potwierdzona mimo błędnego opisu, kwota z walutą sąsiedniej liczby, dwa cytaty z jednego zdania uznane za dwa źródła) odtworzyłem na poprzedniej wersji skryptem audytora, a po poprawkach każdy z nich daje wynik oczekiwany. W repozytorium odpowiadają im testy na zmyślonych danych.
+
+Sprawdzone ręcznie i automatem: plik inny niż PDF, plik ponad 10 MB, PDF z hasłem, PDF uszkodzony, dokument prawie pusty, niedostępny backend z udanym ponowieniem, awaria OCR dla dokumentu tekstowego (ostrzeżenie i przycisk ponowienia) i dla skanu (błąd z ponowieniem), przekroczony limit żądań, odpowiedź niezgodna ze schematem, anulowanie analizy i start kolejnej (spóźniona odpowiedź nie nadpisuje wyniku), otwarcie z historii wyniku zapisanego przez starszą wersję, zgodność pobranego pliku z podglądem JSON (także gdy rozbieżności jest więcej niż mieści ekran), odnośniki między rozbieżnościami a tabelami, obsługa klawiaturą, szerokość 360 px.
 
 ## Uruchomienie lokalne
 
@@ -162,7 +176,10 @@ W repozytorium GitHub `VITE_API_URL` jest zmienną (Settings › Secrets and var
 ## Znane ograniczenia
 
 - **Dane trafiają do zewnętrznej usługi AI.** Obrazy stron i tekst są wysyłane do DeepSeek. Nie znalazłem w dokumentacji dostawcy jednoznacznej deklaracji o przechowywaniu danych z API, dlatego aplikacja ostrzega przed wgrywaniem dokumentów poufnych.
-- **Lista rozbieżności pochodzi od modelu i nie jest pełna.** Może pominąć sprzeczność i może zgłosić coś, co sprzecznością nie jest. Kod sprawdza tylko, czy oba cytaty stoją w dokumencie, a nie czy ocena jest słuszna. Ten sam dokument może dać w dwóch przebiegach różne listy. W długich dokumentach porównanie odbywa się w obrębie jednego fragmentu, więc różnica między odległymi częściami może zostać niezauważona.
+- **Lista rozbieżności pochodzi od modelu i nie jest pełna.** Może pominąć sprzeczność i może zgłosić coś, co sprzecznością nie jest. Kod sprawdza, czy oba cytaty stoją w dwóch różnych miejscach dokumentu i czy porównanie ma sens formalny, a nie czy ocena jest słuszna. Ten sam dokument daje w kolejnych przebiegach różne listy; zdarzył się lokalny przebieg, w którym model nie wskazał żadnej pozycji. W około jednej czwartej par model pomija jeden z cytatów; takiej pary nie da się sprawdzić, więc odpada, a wynik podaje ich liczbę. Brak pozycji nie jest zapewnieniem, że dokument jest spójny. W długich dokumentach porównanie odbywa się w obrębie jednego fragmentu (status `partial`), więc różnica między odległymi częściami może zostać niezauważona.
+- **Terminy są przeliczane tylko w prostych przypadkach.** Reguła musi podawać okres liczbą (nie słownie), w dniach, tygodniach, miesiącach albo latach, a dokument musi drukować datę zdarzenia, od którego biegnie termin. Dni robocze nie są przeliczane, bo wymagają kalendarza świąt. Przyjęte założenie (dni kalendarzowe, liczone od dnia następnego po zdarzeniu) jest zapisane przy wyniku; to pomoc w znalezieniu miejsca do wyjaśnienia, a nie opinia prawna.
+- **Adnotacja „Opis do sprawdzenia” jest ostrożna.** Porównuje opis z częścią zdania, w której stoi wartość. Poprawny opis, który łączy informacje z dwóch miejsc dokumentu, też może ją dostać. Brak adnotacji nie dowodzi, że opis jest trafny: kod wyłapuje tylko obce daty i liczby w opisie, a nie błędne słowa.
+- **Nie ma podglądu strony z zaznaczeniami.** Odnośniki prowadzą między rozbieżnościami a tabelami kwot i dat oraz podają stronę i cytat, ale aplikacja nie otwiera strony PDF z podświetlonym fragmentem.
 - **OCR obejmuje do 20 stron dokumentu.** W dłuższych dokumentach najpierw idą strony z małą ilością tekstu (skany), potem kolejne od początku. Pozostałe strony są analizowane z samego tekstu PDF, bez rysowania strony, więc bez wykrywania treści niewidocznej; wynik wymienia te strony.
 - **Usługa OCR bywa zawodna.** W pomiarach kilka procent wywołań zwracało pustą stronę z kodem sukcesu. Serwer ponawia w ramach 15 s na stronę; strona, której nie udało się odczytać, jest wymieniona w ostrzeżeniu z przyciskiem ponowienia.
 - **Kontrola pikseli ma granice.** Tekst w kolorze bardzo zbliżonym do tła, ale nie identycznym, jest traktowany jak widoczny, podobnie jak tekst bardzo mały. Tekst przykryty obrazem nie zostanie wykryty przez piksele; wykrywa go porównanie z OCR.
@@ -170,12 +187,12 @@ W repozytorium GitHub `VITE_API_URL` jest zmienną (Settings › Secrets and var
 - **Waluta jest rozpoznawana po kodzie albo typowym symbolu** (PLN, zł, EUR, €, USD, $, £ i inne kody ISO). Przy nietypowym zapisie waluty kwota zostanie oznaczona jako niepotwierdzona.
 - **Nazwy miesięcy są rozumiane po polsku i po angielsku.** Data zapisana słownie w innym języku zostaje jako niepotwierdzona.
 - **Cytat rozdzielony między dwie strony** nie zostanie odnaleziony, więc wartość będzie oznaczona jako niepotwierdzona.
-- **Kontrola sprawdza obecność wartości w cytacie, nie jej znaczenie.** Opis kwoty („budżet”, „kara umowna”) pochodzi od modelu.
 - **Lista kwot ma limit 35 pozycji, lista dat 30.** W dokumencie z większą liczbą wartości model wybiera ważniejsze.
 - **Powtórzenia.** Ta sama kwota z akapitu i z tabeli może pojawić się na liście dwa razy.
 - **Limity żądań są trzymane w pamięci jednego procesu.** Zerują się po restarcie serwera.
 - **Brak strumieniowania odpowiedzi.** Użytkownik widzi etapy pracy, a wynik pojawia się w całości.
 - **Historia w `localStorage`** nie jest szyfrowana i jest dostępna dla każdego, kto korzysta z tej samej przeglądarki.
 - **PDF z hasłem** nie jest obsługiwany. Limity: 10 MB, 300 stron, 600 tys. znaków, co najmniej 10 słów treści.
-- **Testy jednostkowe** (132) obejmują schematy, scalanie, kontrolę pikseli, kontrolę wartości, walidację pliku, klienta API, ponawianie i limity. Komponenty React i pełne przebiegi były sprawdzane automatem poza repozytorium.
+- **Rzadko odpowiedź modelu jest ucięta.** W jednym lokalnym przebiegu na kilkadziesiąt lista dat wróciła pusta. Wynik pokazuje wtedy ostrzeżenie z przyciskiem ponowienia; automatycznego ponowienia nie ma, żeby nie przekroczyć limitu czasu.
+- **Testy jednostkowe** (175) obejmują schematy, scalanie, kontrolę pikseli, kontrolę wartości i powiązań, przeliczanie terminów, walidację pliku, klienta API, ponawianie i limity. Komponenty React i pełne przebiegi były sprawdzane automatem poza repozytorium.
 - Interfejs jest tylko po polsku.

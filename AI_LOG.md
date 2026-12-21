@@ -4,16 +4,16 @@ Jak powstawał PDF Insight: jakich narzędzi AI użyłem, jakie polecenia były 
 
 ## Narzędzia
 
-| Narzędzie                                                | Do czego                                                                                                                       |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Claude w przeglądarce                                    | Pierwsze czytanie briefu i lista ryzyk.                                                                                        |
-| Claude Code w VS Code (modele Opus 5.5, potem Fable 5.2) | Plan, kod, testy, konfiguracja CI, wdrożenie backendu na serwerze, testy na działającym demo.                                  |
-| GPT Astra 6.3                                            | Niezależny audyt planu, zanim powstał kod.                                                                                     |
-| Codex (OpenAI)                                           | Niezależny audyt gotowej aplikacji: kod, publiczne demo, własne dokumenty testowe, porównanie z własną implementacją scalania. |
-| DeepSeek API (`deepseek-flash` i usługa OCR)             | AI wewnątrz aplikacji: odczyt obrazu stron i analiza tekstu.                                                                   |
-| Playwright                                               | Automatyczne przebiegi w prawdziwej przeglądarce, lokalnie i na publicznym demo.                                               |
+| Narzędzie                                                | Do czego                                                                                                                                                                                                            |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude w przeglądarce                                    | Pierwsze czytanie briefu i lista ryzyk.                                                                                                                                                                             |
+| Claude Code w VS Code (modele Opus 5.5, potem Fable 5.2) | Plan, kod, testy, konfiguracja CI, wdrożenie backendu na serwerze, testy na działającym demo.                                                                                                                       |
+| GPT Astra 6.3                                            | Niezależny audyt planu, zanim powstał kod.                                                                                                                                                                          |
+| Codex (OpenAI)                                           | Dwa niezależne audyty gotowej aplikacji: kod, publiczne demo, własne dokumenty testowe, porównanie z własną implementacją scalania, a w drugiej rundzie testy porównawcze dwóch modeli i prototypy widoku powiązań. |
+| DeepSeek API (`deepseek-flash` i usługa OCR)             | AI wewnątrz aplikacji: odczyt obrazu stron i analiza tekstu.                                                                                                                                                        |
+| Playwright                                               | Automatyczne przebiegi w prawdziwej przeglądarce, lokalnie i na publicznym demo.                                                                                                                                    |
 
-Podział pracy: kod pisał Claude Code. Ja wybierałem kierunek, podejmowałem decyzje (własny serwer zamiast usługi chmurowej, DeepSeek jako dostawca, wymienni dostawcy, wykrywanie rozbieżności w treści), zlecałem sprawdzenia i dwa niezależne audyty oraz czytałem kod z komentarzami, o które poprosiłem przy każdej funkcji. Mój wkład merytoryczny to między innymi podwójny odczyt strony: zdecydowałem, żeby każdą stronę czytać na dwa sposoby i łączyć wyniki, zamiast używać OCR tylko do skanów (polecenie 3).
+Podział pracy: kod pisał Claude Code. Ja wybierałem kierunek, podejmowałem decyzje (własny serwer zamiast usługi chmurowej, DeepSeek jako dostawca i pozostanie przy nim po testach porównawczych, wymienni dostawcy, wykrywanie rozbieżności w treści, brak ręcznego „odhaczania” rozbieżności), zlecałem sprawdzenia i trzy niezależne audyty oraz czytałem kod z komentarzami, o które poprosiłem przy każdej funkcji. Mój wkład merytoryczny to między innymi podwójny odczyt strony: zdecydowałem, żeby każdą stronę czytać na dwa sposoby i łączyć wyniki, zamiast używać OCR tylko do skanów (polecenie 3).
 
 ## Kluczowe polecenia
 
@@ -55,6 +55,12 @@ Efekt: folder `server/src/providers/` z dwoma interfejsami. Przy okazji wyszło,
 
 Efekt: każda uwaga audytu została najpierw odtworzona na aktualnym kodzie (skryptem albo testem), a dopiero potem poprawiona. Poprawki opisują punkty 11–17 niżej. Z implementacji Codex wziąłem pomysł, nie kod: sprawdzanie na pikselach narysowanej strony, czy tekst w ogóle widać.
 
+**7. Drugi audyt: poprawność przed nowymi funkcjami.**
+
+> Codex zakończył niezależny audyt najnowszej wersji oraz nowe testy porównawcze DeepSeek i Gemini. […] Zrealizuj opisane tam poprawki według priorytetów. Obejrzyj również prototypy […]. Na razie zostawiamy DeepSeeka. Priorytetem jest poprawność danych, ich wzajemnych powiązań i wykrywania rozbieżności.
+
+Efekt: najpierw trzy błędy kontroli wartości i przeliczanie terminów w kodzie, potem jawność pominięć i powiązania między pozycjami (punkty 18–25 niżej). Widok strony z zaznaczeniami, pokazany w prototypach, świadomie nie powstał: audyt stawiał go na końcu i zastrzegał, żeby nie rozszerzać zakresu kosztem poprawności.
+
 ## Gdzie AI się myliło i jak to naprawiono
 
 **1. Rady sprzeczne z briefem.** Pierwszy model zaproponował, żeby użytkownik wpisywał własny klucz API w przeglądarce, oraz publikację przez „Deploy from a branch”. Brief wymaga klucza poza frontendem i wdrożenia przez GitHub Actions. Wykryte przez zestawienie rad z briefem punkt po punkcie. Wniosek: brief czytam sam, a rady AI sprawdzam ze źródłem.
@@ -91,6 +97,22 @@ Efekt: każda uwaga audytu została najpierw odtworzona na aktualnym kodzie (skr
 
 **17. Poprawka promptu pogorszyła wynik.** Lista kwot czasem gubiła ważne pozycje, więc do polecenia trafił opis kolejności ważności i limit 30 zamiast 25. Model przestał przestrzegać limitu: oddawał 43–56 kwot, a odpowiedź trwała dłużej. Wyszło to w serii 10 wywołań. Zmiana została wycofana i zastąpiona jednym zdaniem oraz limitem 35; po tym 24 z 24 prób zawierały wszystkie kluczowe kwoty. Wniosek: każdą zmianę promptu trzeba zmierzyć na serii wywołań, nie na jednym.
 
+**18. Potwierdzenie liczby udawało potwierdzenie faktu.** Kontrola napisana przez Claude Code po pierwszym audycie sprawdzała, czy wartość stoi w cytacie. Drugi audyt pokazał trzy przypadki, w których to nie wystarcza: data potwierdzona przy opisie dotyczącym innej kwoty z tego samego zdania, kwota potwierdzona z walutą sąsiedniej liczby i dwa cytaty wycięte z jednego zdania uznane za dwa źródła sprzeczności. Wszystkie trzy odtworzyłem skryptem audytora. Poprawka: dopasowanie cytatu zwraca stronę i zakres znaków, waluta musi stać przy liczbie, opis jest porównywany z częścią zdania, w której stoi wartość, a rozbieżność wymaga dwóch różnych miejsc. Wynik rozróżnia teraz „wartość potwierdzona” i „opis do sprawdzenia”.
+
+**19. Test napisany przez AI utrwalał błąd.** Jeden z testów oczekiwał, że cytat ze słowem „brutto” zostanie przyjęty, choć dokument mówi „netto”, bo kod skracał cytat o ostatnie słowo. Test przechodził, więc błąd wyglądał na zamierzone zachowanie. Poprawka: skrócenie jest dozwolone tylko o inną formę tego samego wyrazu, a test sprawdza teraz, że pominięcie podstawy kwoty, przeczenia albo liczby unieważnia cytat.
+
+**20. Model widział różnicę terminów i oceniał parę jako zgodną.** W testach porównawczych Codex oba modele zapisywały w notatce, że termin wynikający z reguły różni się od daty wydrukowanej, po czym nadawały parze ocenę „zgodne” albo „inna sprawa”. Poprawka nie polega na ufaniu notatce: osobne pytanie każe modelowi tylko wskazać regułę, datę początkową i datę podaną wprost, a okres dolicza kod. W 33 próbach tego pytania para była poprawna za każdym razem; na fakturach, ofercie, raporcie i skanach pytanie nie zwróciło niczego, co przeszłoby kontrolę. Po drodze wyszły dwa mniejsze błędy: ten sam termin zgłoszony dwa razy (usuwam powtórzenia) i wymyślona reguła „18 dni”, której cytat nie zawierał liczby (kontrola ją odrzuca).
+
+**21. Poprawka, która zepsuła coś innego.** Żeby cytat nie mógł zaczynać się w środku słowa, Claude Code dodał wymóg granicy wyrazu. Przestały wtedy pasować cytaty kończące się przy odnośniku przypisu („netto¹”). Wyszło to w powtórce zapisanych wyników przez nowy kod, przed wdrożeniem. Zmiana została wycofana, a przypadek ma test.
+
+**22. Nowa kontrola opisu krzyczała za często.** Pierwsza wersja oznaczała „opis do sprawdzenia” w większości przebiegów, bo model w opisie kwoty z umowy dopisywał datę z aneksu, co jest prawdą, tylko zapisaną w innym miejscu dokumentu. Poprawka: adnotacji nie ma, gdy wartość i wspomniana data stoją razem gdziekolwiek w dokumencie. W powtórce 75 zapisanych wyników zostało 7 adnotacji. Przy okazji: daty z kropkami były czytane jako ułamki („31.03” jako 31,03), a małe kwoty z walutą były pomijane.
+
+**23. Limit ekranu obcinał plik.** Poprzednia wersja pokazywała najwyżej osiem rozbieżności i tyle samo zapisywała w JSON. Limit jest teraz sprawą widoku (z przyciskiem „Pokaż pozostałe”), a plik zawiera wszystkie. Pierwsza wersja karty nad podsumowaniem pokazała z kolei 45 pozycji naraz na dokumencie 60-stronicowym; ma teraz pięć i odnośnik do pełnej listy.
+
+**24. Przekroczony limit czasu wyszedł dopiero na demo.** Lokalnie dokument 60-stronicowy mieścił się w limicie. Na demo drugi przebieg trwał 32,1 s. Rozbicie czasu na pytania pokazało, że nie winne są nowe pytania, tylko opis każdego fragmentu „z namysłem” (7–12 s), po którym szło jeszcze podsumowanie całości. Poprawka: fragmenty bez namysłu, namysł tylko w podsumowaniu. Siedem kolejnych przebiegów na demo: 21,5–27,6 s.
+
+**25. Zmiana promptu, której nie wdrożyłem.** Model w około jednej czwartej par pomijał jeden z dwóch cytatów (71 z 263). Zmiana kolejności pól w poleceniu zmniejszyła to do 12 z 257. Zanim ją wdrożyłem, sprawdziłem wynik końcowy: liczba i trafność rozbieżności potwierdzonych przez kod była taka sama (61 wobec 57 w 16 próbach), bo gubione pary to prawie zawsze pary zgodne. Zostało sprawdzone polecenie, a wynik podaje liczbę par pominiętych z tego powodu. Jedyna zmiana w tym pytaniu to zdanie o języku nazwy rozbieżności (w jednym z jedenastu przebiegów nazwy wróciły po angielsku), zmierzona na 16 wywołaniach.
+
 ## Pomiary, na których oparłem wybór modelu
 
 Ten sam 12-stronicowy dokument. „Czas modelu” to sam etap pytań do modelu, bez odczytu PDF i OCR; pełne czasy analizy na demo są w README. „Komplet” oznacza wszystkie pozycje z mojej listy kontrolnej dla tego dokumentu: 9 osób, 10 kwot i 7 dat.
@@ -101,7 +123,8 @@ Ten sam 12-stronicowy dokument. „Czas modelu” to sam etap pytań do modelu, 
 | `deepseek-flash`, jedno pytanie, namysł niski                 | 20–32 s     | bez błędnych wartości, ale za wolno                                |
 | `deepseek-v4-pro`, jedno pytanie, bez namysłu                 | 18–20 s     | gorzej: zgubiona kwota albo data, produkt wpisany jako organizacja |
 | `deepseek-flash`, dwa pytania równolegle z cytatami           | 6–10 s      | pierwsza wdrożona wersja; komplet w 5 z 5 prób na demo             |
-| `deepseek-flash`, trzy pytania równolegle (z rozbieżnościami) | 8–12 s      | obecna wersja; komplet w 5 z 5 końcowych prób na demo              |
+| `deepseek-flash`, trzy pytania równolegle (z rozbieżnościami) | 8–12 s      | poprzednia wersja; komplet w 5 z 5 prób na demo                    |
+| `deepseek-flash`, cztery pytania równolegle (z terminami)     | 9–12,5 s    | obecna wersja; komplet w 5 z 5 końcowych prób na demo              |
 
 Rozbieżności, to samo pytanie w czterech wariantach:
 
@@ -112,11 +135,14 @@ Rozbieżności, to samo pytanie w czterech wariantach:
 | `deepseek-v4-pro` bez namysłu, prosta lista        | 7–8 s   | mniej więcej połowa pozycji fałszywa  |
 | `deepseek-flash` bez namysłu, pary ze sprawdzeniem | 6–9 s   | wdrożone                              |
 
-Wniosek: mocniejszy model nie był potrzebny. Pomogły zmiana sposobu pytania i kontrola w kodzie.
+Pytanie o terminy (model wskazuje regułę i daty, liczy kod) trwa około 1 s.
+
+Wniosek: mocniejszy model nie był potrzebny. Pomogły zmiana sposobu pytania i kontrola w kodzie. Po testach porównawczych Codex z drugim dostawcą zdecydowałem się zostać przy DeepSeek: błąd, który te testy pokazały (różnica terminów oceniona jako zgodność), popełniały oba modele, więc naprawiłem go w kodzie, a nie zmianą modelu.
 
 ## Czego pilnowałem
 
-- Wartości z dokumentu testowego nie ma w prompcie, w logice ani w testach. Testy jednostkowe używają zmyślonych danych.
+- Wartości z dokumentu testowego nie ma w prompcie, w logice ani w testach. Testy jednostkowe i przykłady w komentarzach używają zmyślonych danych. Przed zapisaniem zmian w repozytorium przeszukuję je pod tym kątem; w tej rundzie znalazłem tak trzy przykłady w komentarzach i je zamieniłem.
+- Reguła o terminach nie zna nazw, stron ani stałych żadnego dokumentu: działa na tym, co model wskaże, a kod sprawdzi.
 - Zachowanie sprawdzałem także na własnych dokumentach: oferta w dwóch kolumnach z prawdziwą ceną 1 PLN i drobnym przypisem, raport po angielsku, dokument 60-stronicowy, sam skan, skan ze stopką tekstową, dokument z poleceniem dla AI ukrytym białym tekstem, a po audycie także na dwóch fakturach przygotowanych przez Codex.
 - Materiały audytu, dokument testowy i surowe wyniki pomiarów są poza repozytorium.
 - Klucz API nie pojawił się w rozmowie z AI, w repozytorium ani w kodzie strony. Na serwer trafił bezpośrednio do pliku z uprawnieniami tylko dla administratora.
