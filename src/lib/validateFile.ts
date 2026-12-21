@@ -1,7 +1,9 @@
 import { MAX_FILE_BYTES } from '../../shared/limits';
 
 /**
- * Sprawdza plik przed jakąkolwiek pracą (F-01): rozszerzenie, rozmiar i sygnaturę.
+ * Sprawdza plik przed jakąkolwiek pracą (F-01): typ albo rozszerzenie, rozmiar i sygnaturę.
+ * Wystarczy typ "application/pdf" albo rozszerzenie .pdf (przy przeciąganiu typ bywa pusty),
+ * ale początek pliku musi być zawsze prawdziwym nagłówkiem PDF.
  * Zwraca komunikat błędu po polsku albo null, gdy plik jest w porządku.
  */
 export async function validatePdfFile(file: File): Promise<string | null> {
@@ -10,7 +12,10 @@ export async function validatePdfFile(file: File): Promise<string | null> {
 
   if (file.size === 0) return 'Plik jest pusty.';
   if (file.size > MAX_FILE_BYTES) {
-    const megabytes = (file.size / 1024 / 1024).toFixed(1).replace('.', ',');
+    // Zaokrąglamy w górę do setnych: plik o 1 bajt za duży pokaże "10,01 MB", a nie mylące "10,0 MB".
+    const megabytes = (Math.ceil((file.size / 1024 / 1024) * 100) / 100)
+      .toFixed(2)
+      .replace('.', ',');
     return `Plik jest za duży (${megabytes} MB). Największy dozwolony rozmiar to 10 MB.`;
   }
 

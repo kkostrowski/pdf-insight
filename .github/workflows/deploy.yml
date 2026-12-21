@@ -35,6 +35,8 @@ jobs:
         run: npm run typecheck
       - name: Testy jednostkowe
         run: npm test
+      - name: Build backendu (sama kontrola, czy się buduje; wdrażany jest osobno na serwer)
+        run: npm run build:server
       - name: Build
         run: npm run build
         env:

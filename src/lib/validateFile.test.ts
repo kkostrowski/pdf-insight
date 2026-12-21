@@ -32,9 +32,10 @@ describe('validatePdfFile', () => {
 
   it('pilnuje granicy 10 MB', async () => {
     expect(await validatePdfFile(makeFile('granica.pdf', '%PDF-1.4\n', MAX_FILE_BYTES))).toBeNull();
-    expect(
-      await validatePdfFile(makeFile('za-duzy.pdf', '%PDF-1.4\n', MAX_FILE_BYTES + 1)),
-    ).toContain('10 MB');
+    // Plik o 1 bajt za duży: komunikat nie może pokazywać mylącego "10,0 MB".
+    const tooBig = await validatePdfFile(makeFile('za-duzy.pdf', '%PDF-1.4\n', MAX_FILE_BYTES + 1));
+    expect(tooBig).toContain('(10,01 MB)');
+    expect(tooBig).toContain('to 10 MB');
   });
 
   it('odrzuca pusty plik', async () => {
