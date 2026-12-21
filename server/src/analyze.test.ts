@@ -232,6 +232,7 @@ describe('analyzePages', () => {
       deadlinesAnswered: 1,
       timedOut: false,
       pairs: 0,
+      incompletePairs: 0,
     });
   });
 
@@ -358,7 +359,7 @@ describe('analyzePages', () => {
       discrepancies: [JSON.stringify({ checks })],
     });
     const { result } = await analyzePages([pageOf(1, 500)], model.ask);
-    expect(result.consistency?.pairs).toBe(3);
+    expect(result.consistency).toMatchObject({ pairs: 3, incompletePairs: 1 });
     expect(result.discrepancies).toEqual([
       {
         kind: 'conflict',

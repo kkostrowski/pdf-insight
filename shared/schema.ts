@@ -240,6 +240,8 @@ export const ModelResponseSchema = z.object({
       deadlinesAnswered: z.number().int().min(0),
       timedOut: z.boolean(),
       pairs: z.number().int().min(0),
+      // Pary, w których model pominął cytat albo stronę: nie da się ich sprawdzić.
+      incompletePairs: z.number().int().min(0).optional(),
     })
     .optional(),
 });
@@ -361,6 +363,7 @@ export const AnalysisSchema = z.object({
         status: z.enum(['completed', 'partial', 'skipped', 'timeout']),
         parts: z.number().int().min(1),
         pairsCompared: z.number().int().min(0),
+        pairsIncomplete: z.number().int().min(0).default(0),
         deadlinesCompared: z.number().int().min(0),
         rejected: z.number().int().min(0),
       })

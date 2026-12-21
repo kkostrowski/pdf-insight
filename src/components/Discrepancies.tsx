@@ -75,7 +75,10 @@ function scopeNote(check: Analysis['meta']['consistencyCheck']): string {
   if (check.status === 'timeout' || check.status === 'skipped') {
     return 'Tej kontroli nie udało się wykonać, więc lista jest pusta. Nie oznacza to, że dokument jest spójny. Ponowna analiza zwykle ją uzupełnia. ';
   }
-  const counts = `Porównane pary zapisów: ${check.pairsCompared}. Przeliczone terminy: ${check.deadlinesCompared}. `;
+  const skipped = check.pairsIncomplete
+    ? `Pary pominięte, bo model nie podał obu cytatów: ${check.pairsIncomplete}. `
+    : '';
+  const counts = `Porównane pary zapisów: ${check.pairsCompared}. ${skipped}Przeliczone terminy: ${check.deadlinesCompared}. `;
   return check.status === 'partial'
     ? `Kontrola była częściowa (szczegóły w informacjach o analizie). ${counts}`
     : counts;

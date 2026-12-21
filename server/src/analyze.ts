@@ -222,6 +222,7 @@ export function mergeChunks(
       deadlinesAnswered: sum((check) => check.deadlinesAnswered),
       timedOut: checks.some((check) => check.timedOut),
       pairs: sum((check) => check.pairs),
+      incompletePairs: sum((check) => check.incompletePairs ?? 0),
     },
     aiInstructionPages: [...new Set(chunks.flatMap((chunk) => chunk.aiInstructionPages ?? []))],
   };
@@ -304,6 +305,10 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
       : firstNumbers;
   const pairs = await Promise.race([pairsAnswer, tooLate]);
   const deadlines = await Promise.race([deadlinesAnswer, tooLate]);
+  // Para bez cytatu albo strony nie nadaje się do sprawdzenia: model w istocie jej nie porównał.
+  const complete = Array.isArray(pairs)
+    ? pairs.filter((pair) => CheckSchema.safeParse(pair).success).length
+    : 0;
   return {
     ...numbers,
     ...description,
@@ -314,10 +319,8 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
       pairsAnswered: Array.isArray(pairs) ? 1 : 0,
       deadlinesAnswered: Array.isArray(deadlines) ? 1 : 0,
       timedOut: pairs === 'timeout' || deadlines === 'timeout',
-      // Liczymy tylko pary kompletne: niepełnej model w istocie nie porównał.
-      pairs: Array.isArray(pairs)
-        ? pairs.filter((pair) => CheckSchema.safeParse(pair).success).length
-        : 0,
+      pairs: complete,
+      incompletePairs: Array.isArray(pairs) ? pairs.length - complete : 0,
     },
     // Tekst skierowany do AI mogło zauważyć każde z dwóch pytań: łączymy obie listy stron.
     aiInstructionPages: [

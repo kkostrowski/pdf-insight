@@ -718,7 +718,14 @@ describe('buildAnalysis: zakres kontroli i jawność pominięć', () => {
 
   it('pełna kontrola: status "completed" z liczbą porównanych par i bez ostrzeżenia', () => {
     const analysis = asked(full);
-    expect(analysis.meta.consistencyCheck).toMatchObject({ status: 'completed', pairsCompared: 7 });
+    expect(analysis.meta.consistencyCheck).toMatchObject({
+      status: 'completed',
+      pairsCompared: 7,
+      pairsIncomplete: 0,
+    });
+    // Pary, w których model pominął cytat, są policzone osobno, a nie po cichu zgubione.
+    const withGaps = asked({ ...full, incompletePairs: 3 });
+    expect(withGaps.meta.consistencyCheck).toMatchObject({ pairsCompared: 7, pairsIncomplete: 3 });
     expect(types(analysis)).not.toContain('discrepancies_not_checked');
     expect(types(analysis)).not.toContain('discrepancies_partial');
   });

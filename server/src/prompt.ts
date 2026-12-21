@@ -86,7 +86,7 @@ TASK
 Check whether the document agrees with itself. Go through the facts that the document states more than once (an amount, a date, a deadline, a period, a count, a percentage, a name, the order of events), especially where the main text meets tables, attachments, annexes, invoices, summaries written in another language and signature blocks. Also compare a stated count with the number of items actually listed, a rule for a deadline with the date printed elsewhere, and the order of dates with the order of the events they describe. List up to 16 pairs of passages that state the same fact, most suspicious first, and judge each pair. An empty array when the document states nothing twice.
 
 RULES
-- subject: the one fact both passages are about, in a few words. Write it before you judge.
+- subject: the one fact both passages are about, in a few words in the language of the document. Write it before you judge.
 - firstPage, firstQuote, secondPage, secondQuote: the two passages, each with its page number and a quote copied exactly from that page: one continuous passage of at most 12 words that contains the value in question.
 - check: one short sentence that works it out before you judge: what the first passage implies and what the second implies. Apply a deadline rule to its starting date, compare the numbers digit by digit. When you count listed items, write the items out one by one and then their number.
 - relation, decided only after writing the check:

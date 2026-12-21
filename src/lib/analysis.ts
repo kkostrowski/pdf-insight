@@ -469,6 +469,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
           : ('partial' as const),
     parts: asked.parts,
     pairsCompared: asked.pairs,
+    pairsIncomplete: response.consistency?.incompletePairs ?? 0,
     deadlinesCompared: deadlineChecks.length,
     rejected:
       reported.length -
