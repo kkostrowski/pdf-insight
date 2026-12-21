@@ -1,0 +1,56 @@
+# Automatyczna publikacja strony na GitHub Pages.
+# Po każdym wypchnięciu zmian na gałąź main GitHub sam: sprawdza kod, buduje stronę i ją publikuje.
+# Jeśli którykolwiek krok kontroli się nie powiedzie, strona NIE zostanie opublikowana.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # pozwala też uruchomić publikację ręcznie z zakładki Actions
+
+# Najmniejsze potrzebne uprawnienia: odczyt kodu i prawo do publikacji na Pages.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Gdy publikacja już trwa, kolejna czeka na swoją kolej zamiast ją przerywać.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Lint (ESLint + Prettier)
+        run: npm run lint
+      - name: Kontrola typów TypeScript
+        run: npm run typecheck
+      - name: Testy jednostkowe
+        run: npm test
+      - name: Build
+        run: npm run build
+        env:
+          # Adres backendu to ustawienie repozytorium (Settings › Variables), nie sekret.
+          # Klucz API nie występuje tu w ogóle: istnieje tylko na serwerze backendu.
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
