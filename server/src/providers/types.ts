@@ -1,0 +1,41 @@
+import type { OcrBlock } from '../../../shared/schema';
+
+// Umowa między aplikacją a dostawcami AI.
+// Reszta serwera zna tylko te dwa interfejsy. Żeby podłączyć innego dostawcę (np. Gemini),
+// wystarczy napisać jeden plik spełniający interfejs i dopisać go do listy w providers/index.ts.
+// Kolejka, ponowienia, prompt, walidacja i scalanie wyników nie zmieniają się.
+
+/** Jedna wiadomość w rozmowie z modelem językowym. */
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+/** Dostawca OCR: z obrazu strony robi listę bloków we wspólnym formacie aplikacji. */
+export interface OcrProvider {
+  /** Nazwa do dziennika i komunikatów. */
+  readonly name: string;
+  /** Czy dostawca ma komplet ustawień (klucz API). */
+  readonly ready: boolean;
+  /**
+   * Rozpoznaje jedną stronę (obraz JPEG).
+   * Zwraca bloki w kolejności czytania; pustą listę, gdy nic nie odczytał.
+   * Błąd usługi (sieć, przeciążenie) zgłasza wyjątkiem.
+   */
+  recognize(jpeg: Uint8Array<ArrayBuffer>): Promise<OcrBlock[]>;
+}
+
+/** Dostawca modelu językowego: dostaje rozmowę, zwraca odpowiedź w postaci tekstu JSON. */
+export interface LlmProvider {
+  readonly name: string;
+  /** Nazwa modelu, zapisywana w wyniku analizy. */
+  readonly model: string;
+  readonly ready: boolean;
+  /**
+   * Wysyła rozmowę i zwraca surowy tekst odpowiedzi (oczekiwany JSON).
+   * "reasoning" mówi, czy model ma się przed odpowiedzią namyślać (wolniej, staranniej).
+   * Kształt danych sprawdza wspólny kod (Zod), nie dostawca.
+   * Problemy zgłasza przez HttpError z kodem TIMEOUT albo AI_UNAVAILABLE.
+   */
+  completeJson(messages: ChatMessage[], reasoning: boolean): Promise<string>;
+}
