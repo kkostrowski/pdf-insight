@@ -12,7 +12,7 @@ Wgraj PDF do 10 MB, przeczytaj krótkie podsumowanie i pobierz uporządkowane da
 
 1. **Odczyt.** React, TypeScript i PDF.js działają w przeglądarce. Aplikacja sprawdza plik, odczytuje tekst i renderuje strony. Gotowe paczki obrazów wysyła podczas renderowania kolejnych stron.
 2. **Porównanie.** Serwer Node.js składa z obrazów PDF bez warstwy tekstowej. Paczka liczy do 15 stron, a przy większym rozmiarze danych mniej. Przeglądarka porównuje wynik OCR z tekstem i jego położeniem. Status każdej strony trafia do `meta.pageChecks`.
-3. **Analiza.** Model dostaje treść jako dane oddzielone od instrukcji. Powyżej 90 tys. znaków aplikacja zbiera kwoty i daty we fragmentach. Do 200 tys. znaków opis i sprawdzenie spójności obejmują cały odczytany tekst. Powyżej tego progu kontrola odbywa się w częściach i wynik wskazuje ograniczony zakres.
+3. **Analiza.** Model dostaje treść jako dane oddzielone od instrukcji. Pytania o opis, kwoty, daty, rozbieżności i terminy idą równolegle. Powyżej 90 tys. znaków aplikacja zbiera kwoty i daty we fragmentach. Do 200 tys. znaków opis i sprawdzenie spójności obejmują cały odczytany tekst. Powyżej tego progu kontrola odbywa się w częściach i wynik wskazuje ograniczony zakres.
 4. **Walidacja.** Zod sprawdza odpowiedzi modelu. Po błędzie formatu model dostaje jedną próbę poprawy. Ponowny błąd wymaganej części wywołuje komunikat. Nieudana kontrola dodatkowa jest oznaczana w wyniku. Kod sprawdza też cytaty, daty, kwoty i waluty. Przed wyświetleniem walidowany jest cały wynik.
 5. **Eksport.** JSON zawiera informacje o dokumencie, podsumowanie, najważniejsze punkty, organizacje i osoby, kwoty, daty oraz słowa kluczowe. Dodatkowo `discrepancies` przechowuje m.in. porównane zapisy i wyliczenia, `relations` zwykłe powiązania, `findings` ostrzeżenia, a `meta` zakres analizy i czasy etapów.
 
@@ -47,6 +47,7 @@ Potrzebujesz Node.js 22 lub nowszego, npm i klucza DeepSeek. Wywołania usług m
 | `PORT`                         | Port lokalnego serwera, domyślnie 3010                                   |
 | `OCR_PROVIDER`, `LLM_PROVIDER` | Adaptery OCR i analizy, obecnie deepseek                                 |
 | `LLM_MODEL`, `LLM_EFFORT`      | Model i poziom namysłu przy opisie krótszych dokumentów                  |
+| `SPLIT_NUMBERS`                | Wartość 1 dzieli pytanie o kwoty i daty na dwa równoległe                |
 
 ## Testy i publikacja
 
@@ -62,11 +63,24 @@ npm run build
 
 ## Wyniki i ograniczenia
 
-W lokalnych testach Chromium z rzeczywistym API mierzyłem czas od podania pliku do pojawienia się przycisku eksportu. Próbna 12-stronicowa umowa zajmowała od 15 do 32 s. Cztery wcześniejsze próby trwały 15–24 s. Dwie popołudniowe na obecnej wersji trwały 31,7 i 32,2 s, bo usługa modelu odpowiadała wtedy około dwa razy wolniej. Najdłużej trwa pytanie o kwoty i daty. Dokument 60-stronicowy zajął 15 s, a raport 73-stronicowy 25 s (pojedyncze pomiary sprzed zmian w widoku). To pomiary lokalne.
+Czas mierzyłem w Chromium z rzeczywistym API, od wybrania pliku do pojawienia się podsumowania i przycisku eksportu. Wszystkie pomiary pochodzą z 22 grudnia.
 
-Na publicznym demo 22 grudnia po południu trzy próby tej umowy trwały 35,4 s, 30,7 s i 17,3 s, a dokument 60-stronicowy 24,0 s. W obu dłuższych próbach pytanie o kwoty i daty zajęło 23–25 s, a w najkrótszej niecałe 10 s. Odpowiedzi modelu i czas mogą się zmieniać.
+| Wersja                                         | Próbna umowa, 12 stron                                      | Dokument 60 stron |
+| ---------------------------------------------- | ----------------------------------------------------------- | ----------------- |
+| Jedno pytanie o kwoty i daty, publiczne demo   | 35,4 s, 30,7 s, 17,3 s                                      | 24,0 s            |
+| Jedno pytanie o kwoty i daty, lokalnie         | 15–33 s w jedenastu próbach, trzy popołudniowe powyżej 30 s | 15 s              |
+| Dwa równoległe pytania, publiczne demo (teraz) | 23,1 s, 20,0 s, 25,6 s, 22,8 s, 17,9 s                      | 26,2 s            |
 
-- Limit wejścia wynosi 10 MB, do 300 stron i 600 tys. znaków. Przy długim dokumencie, powtórzeniach OCR lub wolniejszej odpowiedzi modelu analiza może trwać ponad 30 sekund. Zdarzyło się to także na 12-stronicowej umowie.
+Po południu usługa modelu odpowiadała około dwa razy wolniej niż rano i pytanie o kwoty i daty zajmowało 23–26 s. Dlatego przy dokumencie, który mieści się w jednym pytaniu (do 90 tys. znaków), serwer zadaje teraz dwa równoległe pytania, osobno o kwoty i osobno o daty. Włącza to zmienna `SPLIT_NUMBERS=1`. Dłuższe dokumenty zbierają kwoty i daty jak wcześniej, we fragmentach. To nie jest gwarancja czasu: odpowiedzi modelu i jego szybkość się zmieniają.
+
+Czas do wyniku to co innego niż kompletność kontroli. Na 14 kwot i 8 dat z listy kontrolnej tej umowy pięć prób z dwoma pytaniami potwierdziło 68 z 70 kwot i 40 z 40 dat (wcześniejszy wariant: 131 ze 140 i 79 z 80 w dziesięciu próbach). Podział ma jednak dwa koszty:
+
+- W dwóch z pięciu prób model podał 4 i 6 dat harmonogramu zamiast 12–13. Daty zawarcia, okresu umowy, zmiany stawki i terminu płatności były w każdej próbie.
+- Na pytanie o rozbieżności serwer czeka najwyżej 15 s. Wcześniej spóźniona odpowiedź i tak trafiała do wyniku, bo serwer czekał na wolniejsze pytanie o kwoty. Teraz wynik wychodzi bez niej: w jednej z pięciu prób umowy i w próbie 60-stronicowej zabrakło porównania par zapisów. Ekran i `meta.consistencyCheck` pokazują wtedy niepełny zakres kontroli. Termin wyliczony z reguły był w każdej próbie.
+
+Pozostałe ograniczenia:
+
+- Limit wejścia wynosi 10 MB, do 300 stron i 600 tys. znaków. Przy długim dokumencie, powtórzeniach OCR lub wolniejszej odpowiedzi modelu analiza może trwać ponad 30 sekund. Przed podziałem pytania zdarzało się to także na 12-stronicowej umowie.
 - Wynik może pominąć część danych. Model wybiera najważniejsze pozycje, a w trybie fragmentowym może przeoczyć związki między odległymi stronami. Zakres kontroli jest widoczny w szczegółach wyniku.
 - `verified` oznacza sprawdzenie wartości w źródle. Treść opisu i interpretacja kontekstu nadal wymagają oceny. Na skanie podświetlenie może obejmować cały blok.
 - Kwota zapisana dwuznacznie, np. „2,400” bez innych wskazówek formatu w dokumencie, zostaje oznaczona jako niepotwierdzona, nawet gdy jest poprawna.
