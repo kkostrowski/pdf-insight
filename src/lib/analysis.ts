@@ -631,6 +631,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
     // Rzadko model urywa odpowiedź w połowie: lista dat wraca pusta, choć daty widać w tekście.
     datesMissing: dates.length === 0 && allDates.size >= 3,
     datesInText: allDates.size,
+    datesListed: new Set(dates.map((item) => item.date)).size,
     unverified: [...amounts, ...dates].filter((item) => !item.verified).length,
     scaleDoubts,
     doubtful: [...amounts, ...dates].filter((item) => item.contextIssue).length,

@@ -36,6 +36,8 @@ export interface FindingFacts {
   /** Model nie podał żadnej daty, choć w treści są. */
   datesMissing: boolean;
   datesInText: number;
+  /** Ile różnych dat jest w wyniku. */
+  datesListed: number;
   unverified: number;
   /** Kwoty pominięte, bo nie dało się potwierdzić, czy chodzi o tysiące, miliony czy miliardy. */
   scaleDoubts: Array<{ value: number; currency: string; context: string; page: number }>;
@@ -93,6 +95,7 @@ export function buildFindings(facts: FindingFacts): Finding[] {
     documentDateUnproven,
     datesMissing,
     datesInText,
+    datesListed,
     unverified,
     scaleDoubts,
     doubtful,
@@ -204,6 +207,17 @@ export function buildFindings(facts: FindingFacts): Finding[] {
       severity: 'warning',
       title: 'Lista dat może być niepełna',
       description: `Model nie podał żadnej daty, choć aplikacja odczytała w treści dokumentu daty (${datesInText}). Lista kwot też może być niepełna. Uruchom analizę ponownie.`,
+      pages: [],
+    });
+  }
+  // Model czasem oddaje wyraźnie krótszą listę dat niż zwykle. Aplikacja nie dopisuje dat sama,
+  // ale mówi o tym, gdy w treści odczytała co najmniej dwa razy więcej różnych dat, niż jest w wyniku.
+  if (!datesMissing && datesInText >= 10 && datesListed * 2 < datesInText) {
+    findings.push({
+      type: 'dates_sparse',
+      severity: 'info',
+      title: 'Lista dat może być niepełna',
+      description: `W wyniku jest ${datesListed} różnych dat, a aplikacja odczytała w treści dokumentu ${datesInText}. Model wybiera daty, które uznaje za ważne, więc część mogła zostać pominięta. Ponowna analiza zwykle daje pełniejszą listę.`,
       pages: [],
     });
   }

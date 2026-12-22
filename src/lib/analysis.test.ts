@@ -213,6 +213,28 @@ describe('Potwierdzanie wartości w miejscu cytatu', () => {
   });
 });
 
+describe('Wyraźnie krótka lista dat', () => {
+  const text = Array.from({ length: 12 }, (_, i) => `Spotkanie ${i + 1}.02.2025 r.`).join(' ');
+  const dateOf = (day: number) => ({
+    date: `2025-02-${String(day).padStart(2, '0')}`,
+    quote: `Spotkanie ${day}.02.2025 r.`,
+    context: 'spotkanie',
+    sourcePage: 1,
+  });
+  const sparse = (days: number[]) =>
+    build({ amounts: [], dates: days.map(dateOf), date: null }, [
+      { ...pages[0], text },
+    ]).findings.some((finding) => finding.type === 'dates_sparse');
+
+  it('mówi o tym, gdy w treści jest ponad dwa razy więcej dat niż w wyniku', () => {
+    expect(sparse([1, 2, 3])).toBe(true);
+  });
+
+  it('milczy, gdy model wypisał większość dat', () => {
+    expect(sparse([1, 2, 3, 4, 5, 6, 7])).toBe(false);
+  });
+});
+
 /** Skrót: wynik dla jednej kwoty podanej przez model. */
 const oneAmount = (amount: ModelResponse['amounts'][number]) =>
   build({ amounts: [amount] }).amounts[0];
