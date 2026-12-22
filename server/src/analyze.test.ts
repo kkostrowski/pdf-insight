@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { GLOBAL_CONTEXT_CHARS } from '../../shared/limits';
 import type { ChunkResponse, PageText } from '../../shared/schema';
 import { ModelResponseSchema } from '../../shared/schema';
 import {
@@ -433,19 +434,39 @@ describe('analyzePages', () => {
       summarySentences: ['Całość 1.', 'Całość 2.', 'Całość 3.'],
     });
     const model = fakeModel({ description: [text], numbers: [text], overview: [overview] });
-    const pages = [1, 2, 3, 4].map((page) => pageOf(page, 50_000));
+    const pages = [1, 2, 3, 4, 5].map((page) => pageOf(page, 50_000));
     const { result, chunks } = await analyzePages(pages, model.ask);
-    expect(chunks).toBe(4);
-    expect(model.calls).toHaveLength(17);
+    expect(chunks).toBe(5);
+    expect(model.calls).toHaveLength(21);
     expect(model.callsOf('overview')).toHaveLength(1);
     expect(result.summarySentences[0]).toBe('Całość 1.');
-    expect(result.amounts).toHaveLength(4);
+    expect(result.amounts).toHaveLength(5);
     // Tekst nie mieści się w jednym pytaniu: każdy fragment był sprawdzany osobno, więc zakres
-    // kontroli obejmuje cztery części i wynik nie może nazwać jej pełną.
-    expect(result.consistency).toMatchObject({ parts: 4, pairsAnswered: 4, deadlinesAnswered: 4 });
+    // kontroli obejmuje pięć części i wynik nie może nazwać jej pełną.
+    expect(result.consistency).toMatchObject({ parts: 5, pairsAnswered: 5, deadlinesAnswered: 5 });
     // Fragmenty opisujemy bez namysłu (liczy się czas), namysł dostaje tylko końcowe podsumowanie.
     const withReasoning = model.asked.filter((_, index) => model.reasoning[index]);
     expect(withReasoning).toEqual(['overview']);
+  });
+
+  it('granica kontroli całego tekstu: równo z progiem jeszcze całość, znak więcej już fragmenty', async () => {
+    const quarter = GLOBAL_CONTEXT_CHARS / 4;
+    const overview = JSON.stringify(good);
+    const atLimit = fakeModel({ description: [text], numbers: [text] });
+    const whole = await analyzePages(
+      [1, 2, 3, 4].map((page) => pageOf(page, quarter)),
+      atLimit.ask,
+    );
+    expect(whole.result.consistency).toMatchObject({ parts: 1 });
+    expect(atLimit.callsOf('discrepancies')).toHaveLength(1);
+
+    const overLimit = fakeModel({ description: [text], numbers: [text], overview: [overview] });
+    const split = await analyzePages(
+      [pageOf(1, quarter + 1), ...[2, 3, 4].map((page) => pageOf(page, quarter))],
+      overLimit.ask,
+    );
+    expect(split.result.consistency?.parts).toBeGreaterThan(1);
+    expect(overLimit.callsOf('overview')).toHaveLength(1);
   });
 
   it('pary ocenione jako zgodne oddaje jako zwykłe powiązania, poza rozbieżnościami', async () => {

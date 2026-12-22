@@ -53,12 +53,14 @@ export const SINGLE_CALL_CHARS = 90_000;
 /**
  * Najdłuższy tekst, o który pytamy model w całości (opis, rozbieżności, terminy). To budżet
  * kontekstu modelu wyrażony w znakach: polski tekst to mniej więcej 3 znaki na token, więc
- * limit odpowiada ok. 60 tys. tokenów wejścia. Zmierzone na dokumencie 112 tys. znaków
- * (60 stron); wartość powyżej tego pomiaru jest założeniem z zapasem, nie wynikiem testu.
+ * limit odpowiada ok. 67 tys. tokenów wejścia. Zmierzone na dokumentach 112 tys. znaków
+ * (60 stron) i 183 tys. znaków (73 strony): przy niższym progu ten drugi szedł fragmentami
+ * (17 pytań do modelu), przy tym idzie siedmioma i kontrola obejmuje cały tekst. Między
+ * 183 a 200 tys. znaków to nadal założenie, nie wynik pomiaru.
  * Dłuższy dokument jest analizowany fragmentami, a wynik mówi wprost, że kontrola spójności
  * objęła tylko wnętrze fragmentów. Tekstu nigdy nie ucinamy.
  */
-export const GLOBAL_CONTEXT_CHARS = 180_000;
+export const GLOBAL_CONTEXT_CHARS = 200_000;
 
 /** Docelowy rozmiar jednego fragmentu długiego dokumentu. */
 export const CHUNK_CHARS = 60_000;
