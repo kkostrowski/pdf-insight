@@ -530,8 +530,28 @@ export function buildAnalysis(input: BuildInput): Analysis {
         !sides.every((side) => side.some((fact) => !covered.has(fact)))
       );
     });
+  // Niepoparte powtórzenie terminu: model opisuje sprzeczność datą, którą wyliczony termin już
+  // porównuje, ale w jego własnych cytatach tej daty nie ma (np. zamiast terminu płatności
+  // zacytował datę wystawienia). Warunki: jeden cytat leży w zdaniu z regułą terminu, opis
+  // podaje datę z tego terminu i żadnej innej, a żaden cytat jej nie zawiera. Taka pozycja nie
+  // jest dowodem drugiej niezgodności: nie liczymy jej, a w zakresie kontroli pokazujemy ją
+  // jako parę bez właściwego cytatu. Gdy opis mówi o innej dacie, pozycja zostaje.
+  const restatesDeadline = (item: (typeof confirmed)[number]) =>
+    item.kind === 'conflict' &&
+    deadlineFound.some(({ item: deadline, sources }) => {
+      const named = dateCandidates(item.description, monthFirst);
+      const quoted = item.sources.flatMap((spot) => [...dateCandidates(spot.quote, monthFirst)]);
+      return (
+        item.sources.some((spot) => overlaps(spot, sources[0])) &&
+        named.has(deadline.statedDate) &&
+        [...named].every((date) => date === deadline.statedDate || date === deadline.startDate) &&
+        !quoted.includes(deadline.statedDate)
+      );
+    });
+  const restated = confirmed.filter(restatesDeadline);
   const notRepeated = confirmed.filter(
     (item, index) =>
+      !restated.includes(item) &&
       !repeatsDeadline(item.sources) &&
       !confirmed.slice(0, index).some((earlier) => repeats(item.sources, earlier.sources)),
   );
@@ -632,8 +652,9 @@ export function buildAnalysis(input: BuildInput): Analysis {
           ? ('completed' as const)
           : ('partial' as const),
     parts: asked.parts,
-    pairsCompared: asked.pairs,
-    pairsIncomplete: response.consistency?.incompletePairs ?? 0,
+    // Para opisana datą, której nie ma w jej cytatach, liczy się jako niesprawdzona.
+    pairsCompared: Math.max(0, asked.pairs - restated.length),
+    pairsIncomplete: (response.consistency?.incompletePairs ?? 0) + restated.length,
     deadlinesCompared: deadlineChecks.length,
     rejected:
       reported.length -

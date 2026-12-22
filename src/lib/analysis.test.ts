@@ -1140,6 +1140,43 @@ describe('buildAnalysis: termin z reguły i termin podany datą', () => {
     expect(analysis.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
   });
 
+  it('termin powtórzony opisem, ale z cytatem innej daty, nie jest drugą rozbieżnością', () => {
+    const pagesWithIssue = [
+      pageWith(
+        1,
+        'Umowa zawarta 15.05.2025 r.\nZaliczka jest płatna w terminie 10 dni od dnia zawarcia umowy.',
+      ),
+      pageWith(
+        2,
+        'Faktura zaliczkowa.\nData wystawienia: 17.05.2025\nTermin płatności: 30.05.2025',
+      ),
+    ];
+    const restated = {
+      kind: 'conflict' as const,
+      description: 'Umowa daje 10 dni od zawarcia, a faktura ma termin płatności 30.05.2025.',
+      sources: [
+        { page: 1, quote: 'w terminie 10 dni od dnia zawarcia umowy' },
+        { page: 2, quote: 'Data wystawienia: 17.05.2025' },
+      ],
+    };
+    const run = (discrepancies: (typeof restated)[]) =>
+      build({ amounts: [], dates: [], deadlines: [deadline], discrepancies }, pagesWithIssue);
+    const analysis = run([restated]);
+    expect(analysis.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
+    // Brak właściwego cytatu widać w zakresie kontroli: para liczy się jako niesprawdzona.
+    expect(analysis.meta.consistencyCheck).toMatchObject({ pairsCompared: 0, pairsIncomplete: 1 });
+    // Opis o innej dacie (tej z cytatu) to osobna sprawa i zostaje.
+    const other = { ...restated, description: 'Fakturę wystawiono 17.05.2025, po terminie.' };
+    expect(
+      run([other])
+        .discrepancies.map((item) => item.kind)
+        .sort(),
+    ).toEqual(['conflict', 'deadline']);
+    // Bez żadnej daty w opisie nie ma dowodu, że to ten sam termin: pozycja też zostaje.
+    const vague = { ...restated, description: 'Terminy zapłaty zaliczki nie zgadzają się.' };
+    expect(run([vague]).discrepancies).toHaveLength(2);
+  });
+
   it('inna różnica w zdaniach terminu zostaje osobną pozycją', () => {
     const pagesWithShare = [
       pageWith(
