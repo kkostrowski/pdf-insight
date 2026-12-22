@@ -62,7 +62,9 @@ npm run build
 
 ## Wyniki i ograniczenia
 
-W lokalnych testach Chromium z rzeczywistym API mierzyłem czas od podania pliku do pojawienia się przycisku eksportu. Próbna 12-stronicowa umowa zajmowała od 15 do 32 s. Cztery wcześniejsze próby trwały 15–24 s. Dwie popołudniowe na obecnej wersji trwały 31,7 i 32,2 s, bo usługa modelu odpowiadała wtedy około dwa razy wolniej. Najdłużej trwa pytanie o kwoty i daty. Dokument 60-stronicowy zajął 15 s, a raport 73-stronicowy 25 s (pojedyncze pomiary sprzed zmian w widoku). To pomiary lokalne. Odpowiedzi modelu i czas mogą się zmieniać.
+W lokalnych testach Chromium z rzeczywistym API mierzyłem czas od podania pliku do pojawienia się przycisku eksportu. Próbna 12-stronicowa umowa zajmowała od 15 do 32 s. Cztery wcześniejsze próby trwały 15–24 s. Dwie popołudniowe na obecnej wersji trwały 31,7 i 32,2 s, bo usługa modelu odpowiadała wtedy około dwa razy wolniej. Najdłużej trwa pytanie o kwoty i daty. Dokument 60-stronicowy zajął 15 s, a raport 73-stronicowy 25 s (pojedyncze pomiary sprzed zmian w widoku). To pomiary lokalne.
+
+Na publicznym demo 22 grudnia po południu trzy próby tej umowy trwały 35,4 s, 30,7 s i 17,3 s, a dokument 60-stronicowy 24,0 s. W obu dłuższych próbach pytanie o kwoty i daty zajęło 23–25 s, a w najkrótszej niecałe 10 s. Odpowiedzi modelu i czas mogą się zmieniać.
 
 - Limit wejścia wynosi 10 MB, do 300 stron i 600 tys. znaków. Przy długim dokumencie, powtórzeniach OCR lub wolniejszej odpowiedzi modelu analiza może trwać ponad 30 sekund. Zdarzyło się to także na 12-stronicowej umowie.
 - Wynik może pominąć część danych. Model wybiera najważniejsze pozycje, a w trybie fragmentowym może przeoczyć związki między odległymi stronami. Zakres kontroli jest widoczny w szczegółach wyniku.
