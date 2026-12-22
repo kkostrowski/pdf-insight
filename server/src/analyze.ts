@@ -300,9 +300,10 @@ export function toDeadlines(items: unknown[]): Deadline[] {
 /**
  * Analizuje tekst "pages" (cały dokument albo fragment bardzo długiego) pytaniami zadanymi
  * równocześnie:
- *  - opis dokumentu, z namysłem (streszczenie i lista osób na tym zyskują); fragment bardzo
- *    długiego dokumentu bez namysłu, bo jego opis jest tylko materiałem dla końcowego
- *    podsumowania, które namysł dostaje,
+ *  - opis dokumentu: z namysłem tylko dla krótkiego dokumentu (streszczenie i lista osób
+ *    na tym zyskują, "think" = true). Na długim tekście namysł trwał w pomiarach 7–19 s
+ *    zamiast 3–5 s i sam zabierał połowę limitu 30 s, więc długi dokument opisujemy bez niego.
+ *    Fragment bardzo długiego dokumentu też, bo namysł dostaje dopiero końcowe podsumowanie,
  *  - rozbieżności w treści, bez namysłu, ale z krótkim sprawdzeniem zapisanym przy każdej parze,
  *  - terminy podane regułą i datą, bez namysłu (model wskazuje fragmenty, liczy przeglądarka),
  *  - kwoty i daty, bez namysłu, z obowiązkowym cytatem: po jednym pytaniu na każdą część
@@ -320,6 +321,7 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
   numberParts: PageText[][],
   descriptionSchema: z.ZodType<D>,
   fragment: boolean,
+  think: boolean,
   ask: Ask,
 ) {
   // Pytania o rozbieżności i terminy to dodatek: błąd albo spóźnienie żadnego z nich nie może
@@ -350,7 +352,7 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
       descriptionSchema,
       buildDescriptionMessages(pages, fragment),
       ask,
-      !fragment,
+      think,
       'description',
     ),
     mapLimit(numberParts, NUMBERS_CONCURRENCY, (part) =>
@@ -358,7 +360,7 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
     ),
   ]);
   // Pytanie o liczby samo ustala język dokumentu. Gdy wyszedł mu inny niż pytaniu o opis
-  // (które odpowiada z namysłem), prosimy raz o przepisanie opisów kwot i dat w tym języku.
+  // (które widzi cały dokument i rozstrzyga), prosimy raz o przepisanie opisów kwot i dat w tym języku.
   // W zwykłym przebiegu języki są zgodne i to dopytanie się nie odbywa.
   const numbers = await mapLimit(
     firstNumbers.map((answer, index) => ({ answer, part: numberParts[index] })),
@@ -420,17 +422,20 @@ export async function analyzePages(
 ): Promise<{ result: ModelResponse; chunks: number }> {
   const totalChars = pages.reduce((sum, page) => sum + page.text.length, 0);
   if (totalChars <= SINGLE_CALL_CHARS) {
-    return { result: await analyzePart(pages, [pages], DescriptionSchema, false, ask), chunks: 1 };
+    return {
+      result: await analyzePart(pages, [pages], DescriptionSchema, false, true, ask),
+      chunks: 1,
+    };
   }
 
   const chunks = splitIntoChunks(pages, CHUNK_CHARS);
   if (totalChars <= GLOBAL_CONTEXT_CHARS) {
-    const result = await analyzePart(pages, chunks, DescriptionSchema, false, ask);
+    const result = await analyzePart(pages, chunks, DescriptionSchema, false, false, ask);
     return { result, chunks: chunks.length };
   }
 
   const partial: ChunkResponse[] = await mapLimit(chunks, CHUNK_CONCURRENCY, (chunk) =>
-    analyzePart(chunk, [chunk], ChunkDescriptionSchema, true, ask),
+    analyzePart(chunk, [chunk], ChunkDescriptionSchema, true, false, ask),
   );
   // Do końcowego kroku idą tylko streszczenia fragmentów, bez długich list kwot i dat.
   const overview = await askForJson(

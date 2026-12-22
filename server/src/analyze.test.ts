@@ -398,7 +398,8 @@ describe('analyzePages', () => {
     expect(result.amounts).toHaveLength(3);
     // Jedna kontrola całego dokumentu, a nie trzy kontrole fragmentów.
     expect(result.consistency).toMatchObject({ parts: 1, pairsAnswered: 1, deadlinesAnswered: 1 });
-    expect(model.reasoning[model.asked.indexOf('description')]).toBe(true);
+    // Długi tekst opisujemy bez namysłu: z namysłem to pytanie samo zabierało połowę limitu czasu.
+    expect(model.reasoning.some(Boolean)).toBe(false);
   });
 
   it('każda część liczb z innym językiem niż opis dostaje własne dopytanie', async () => {
