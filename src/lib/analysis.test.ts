@@ -77,6 +77,142 @@ const build = (override: Partial<ModelResponse> = {}, withPages = pages) =>
     durationMs: 1234.6,
   });
 
+describe('Potwierdzanie wartości w miejscu cytatu', () => {
+  /** Skrót: wynik dla kwot podanych przez model do jednej strony o podanej treści. */
+  const amountsFor = (
+    text: string,
+    amounts: Array<{ value: number; currency: string; quote: string; context?: string }>,
+  ) =>
+    build(
+      {
+        amounts: amounts.map((amount) => ({ context: 'Kwota', sourcePage: 1, ...amount })),
+        dates: [],
+        date: null,
+      },
+      [{ ...pages[0], text }],
+    );
+
+  it('kwota z mnożnikiem bez odnalezionego cytatu idzie do ostrzeżeń, nie do tabeli', () => {
+    const result = amountsFor('Dopłaty wynosiły 7 mld zł.', [
+      { value: 7, currency: 'PLN', context: 'Dopłaty (mld zł)', quote: 'cytat, którego nie ma' },
+    ]);
+    expect(result.amounts).toEqual([]);
+    const warning = result.findings.find((finding) => finding.type === 'unverified_scale');
+    expect(warning?.description).toContain('7 PLN (Dopłaty (mld zł))');
+    expect(warning?.pages).toEqual([1]);
+    expect(result.meta.omitted?.duplicates).toBe(0);
+  });
+
+  it('rozwija jednoznaczny mnożnik i nie dubluje kwoty podanej na dwa sposoby', () => {
+    const text = 'Łączna kwota dopłat wyniosła 61,3 mld zł w 2020 r.';
+    const result = amountsFor(text, [
+      { value: 61.3, currency: 'PLN', quote: text },
+      { value: 61_300_000_000, currency: 'PLN', quote: text },
+    ]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[61_300_000_000, true]]);
+  });
+
+  it('nie rozwija kwoty, gdy mnożnik dopisał w cytacie model, a strona go nie ma', () => {
+    const result = amountsFor('Koszt 7 zł', [{ value: 7, currency: 'PLN', quote: '7 mld zł' }]);
+    expect(result.amounts.some((a) => a.value === 7_000_000_000)).toBe(false);
+  });
+
+  it('nie rozwija kwoty w walucie innej niż podana przez model', () => {
+    const text = 'Budżet 3,5 mln USD';
+    const result = amountsFor(text, [{ value: 3.5, currency: 'PLN', quote: text }]);
+    expect(result.amounts).toEqual([]);
+    expect(result.findings.some((finding) => finding.type === 'unverified_scale')).toBe(true);
+  });
+
+  it.each([
+    ['38,4 mld zł w 2019 r.', 38_400_000_000, 38.4, 'PLN'],
+    ['wynosiła średnio 7 mld zł', 7_000_000_000, 7, 'PLN'],
+    ['Budżet 5,6 mln zł', 5_600_000, 5.6, 'PLN'],
+    ['Zaliczka 14 tys. PLN', 14_000, 14, 'PLN'],
+    ['Contract amount 2.5 million USD', 2_500_000, 2.5, 'USD'],
+    ['Do zapłaty 43 915,20 PLN', 43_915.2, 915.2, 'PLN'],
+    ['Wynagrodzenie 271 300 PLN', 271_300, 300, 'PLN'],
+  ] as const)('w zapisie "%s" potwierdza tylko pełną kwotę', (text, good, bad, currency) => {
+    const result = amountsFor(text, [
+      { value: good, currency, quote: text },
+      { value: bad, currency, quote: text },
+    ]);
+    expect(result.amounts.filter((a) => a.verified).map((a) => a.value)).toEqual([good]);
+  });
+
+  it.each([
+    ['Wynagrodzenie 271 300 PLN', '300 PLN', 300],
+    ['Budżet 5,6 mln zł', 'Budżet 5,6', 5.6],
+  ] as const)('cytat urwany w środku kwoty "%s" niczego nie potwierdza', (text, quote, value) => {
+    const result = amountsFor(text, [{ value, currency: 'PLN', quote }]);
+    expect(result.amounts.some((a) => a.verified)).toBe(false);
+  });
+
+  it('angielski zapis z przecinkiem tysięcy nadal jest potwierdzany', () => {
+    const result = amountsFor('Total due: USD 2,400 by June', [
+      { value: 2400, currency: 'USD', quote: 'Total due: USD 2,400' },
+    ]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[2400, true]]);
+  });
+
+  it('znak, który po ujednoliceniu zmienia długość tekstu, nie przesuwa miejsca kwoty', () => {
+    // "ﬁ" to jedna litera w pliku i dwie po ujednoliceniu, "…" to trzy kropki.
+    const result = amountsFor('Proﬁt ﬁnalny… wynosi 271 300 PLN netto', [
+      { value: 271_300, currency: 'PLN', quote: '271 300 PLN' },
+    ]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[271_300, true]]);
+  });
+
+  it('kwota rozbita między dwa wiersze albo pisana z twardą spacją jest jedną liczbą', () => {
+    const split = amountsFor('Razem do zapłaty 512\n600,00 zł brutto', [
+      { value: 512_600, currency: 'PLN', quote: 'Razem do zapłaty 512 600,00 zł' },
+    ]);
+    const hardSpace = amountsFor('Razem 512\u00a0600,00\u00a0zł brutto', [
+      { value: 512_600, currency: 'PLN', quote: 'Razem 512 600,00 zł' },
+    ]);
+    expect(split.amounts[0].verified).toBe(true);
+    expect(hardSpace.amounts[0].verified).toBe(true);
+  });
+
+  it('w wierszu tabeli liczba zlana z sąsiednią komórką zostaje bez potwierdzenia', () => {
+    // "2" (ilość) i "450,00" (cena) wyglądają w tekście jak 2 450,00. Nie da się tego
+    // rozstrzygnąć, więc cena jest pokazana jako niepotwierdzona, a nie jako pewna.
+    const row = 'Licencja 2 450,00 900,00 PLN';
+    const result = amountsFor(row, [
+      { value: 450, currency: 'PLN', quote: row },
+      { value: 900, currency: 'PLN', quote: row },
+    ]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([
+      [450, false],
+      [900, true],
+    ]);
+  });
+
+  it.each([
+    ['od września 2021 r. nowe stawki', '2021-09-01'],
+    ['od połowy maja 2024 r.', '2024-05-15'],
+  ])('pomija dzień dopisany przez model do zapisu "%s"', (text, date) => {
+    const result = build(
+      { amounts: [], dates: [{ date, quote: text, context: 'Termin', sourcePage: 1 }], date: null },
+      [{ ...pages[0], text }],
+    );
+    expect(result.dates).toEqual([]);
+  });
+
+  it('data w nieznanym języku zostaje, gdy cytat ma jej dzień i rok', () => {
+    const text = 'Lieferung am 15 Juli 2022 vereinbart';
+    const result = build(
+      {
+        amounts: [],
+        dates: [{ date: '2022-07-15', quote: text, context: 'Dostawa', sourcePage: 1 }],
+        date: null,
+      },
+      [{ ...pages[0], text }],
+    );
+    expect(result.dates.map((d) => [d.date, d.verified])).toEqual([['2022-07-15', false]]);
+  });
+});
+
 /** Skrót: wynik dla jednej kwoty podanej przez model. */
 const oneAmount = (amount: ModelResponse['amounts'][number]) =>
   build({ amounts: [amount] }).amounts[0];

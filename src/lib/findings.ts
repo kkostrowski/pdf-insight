@@ -37,6 +37,8 @@ export interface FindingFacts {
   datesMissing: boolean;
   datesInText: number;
   unverified: number;
+  /** Kwoty pominięte, bo nie dało się potwierdzić, czy chodzi o tysiące, miliony czy miliardy. */
+  scaleDoubts: Array<{ value: number; currency: string; context: string; page: number }>;
   doubtful: number;
   omitted: NonNullable<Analysis['meta']['omitted']>;
   amountsFromModel: number;
@@ -92,6 +94,7 @@ export function buildFindings(facts: FindingFacts): Finding[] {
     datesMissing,
     datesInText,
     unverified,
+    scaleDoubts,
     doubtful,
     omitted,
     amountsFromModel,
@@ -177,6 +180,21 @@ export function buildFindings(facts: FindingFacts): Finding[] {
       title: 'Niepotwierdzone wartości',
       description: `Liczba kwot i dat, których nie udało się potwierdzić cytatem z dokumentu (nie zgadza się strona, liczba albo waluta): ${unverified}. Są oznaczone w tabelach.`,
       pages: [],
+    });
+  }
+  if (scaleDoubts.length > 0) {
+    // Pokazujemy odpowiedź modelu, ale nie w tabeli kwot: jej wartość może być błędna
+    // o kilka rzędów wielkości ("19 PLN" zamiast 19 mld zł).
+    const number = new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 2 });
+    const listed = scaleDoubts
+      .map((doubt) => `${number.format(doubt.value)} ${doubt.currency} (${doubt.context})`)
+      .join('; ');
+    findings.push({
+      type: 'unverified_scale',
+      severity: 'warning',
+      title: 'Niepotwierdzona skala kwoty',
+      description: `Pominięto kwoty zapisane w tysiącach, milionach albo miliardach, których pełnej wartości nie udało się potwierdzić cytatem z dokumentu: ${scaleDoubts.length}. Odpowiedź modelu do sprawdzenia w dokumencie: ${listed}.`,
+      pages: [...new Set(scaleDoubts.map((doubt) => doubt.page))].sort((a, b) => a - b),
     });
   }
   // Rzadko model urywa odpowiedź w połowie: lista dat wraca pusta, choć daty widać w tekście.

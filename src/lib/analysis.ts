@@ -17,10 +17,13 @@ import {
   currenciesBeside,
   currencyAgrees,
   dateCandidates,
+  expandedAmount,
   findQuotes,
   hasNumber,
+  mentionsMultiplier,
   numberCandidates,
   sameWording,
+  supportsAmount,
   textAround,
   usesMonthFirstDates,
   wordsBeside,
@@ -259,12 +262,36 @@ export function buildAnalysis(input: BuildInput): Analysis {
   // Osobno sprawdzamy opis potwierdzonej pozycji (contextDoubt).
   const amountsInDocument = response.amounts.filter((amount) => hasNumber(fullText, amount.value));
   const money = amountsInDocument.filter((amount) => !isFiller(amount.quote, amount.value));
+  // Kwoty odrzucone, bo nie dało się potwierdzić ich skali (tysiące, miliony, miliardy).
+  const scaleDoubts: Array<{ value: number; currency: string; context: string; page: number }> = [];
   const amountRows = money
-    .map((amount) => {
-      const place = locate(amount.quote, amount.sourcePage);
+    .map((original) => {
+      const place = locate(original.quote, original.sourcePage);
+      // Model czasem przepisuje samą liczbę sprzed mnożnika ("26,7" z zapisu "26,7 mld zł").
+      // Rozwijamy ją do pełnej kwoty tylko wtedy, gdy cytat jest jednoznaczny i to samo
+      // mówi strona w każdym miejscu, w którym ten cytat stoi.
+      const expanded = place
+        ? expandedAmount(place.quote, original.value, original.currency)
+        : null;
+      const scaleProven =
+        expanded !== null &&
+        place !== null &&
+        place.matches.every(
+          (match) =>
+            supportsAmount(place.page.text, match, expanded) &&
+            expandedAmount(
+              textAround(place.page.text, match, 0),
+              original.value,
+              original.currency,
+            ) === expanded,
+        );
+      const amount = scaleProven ? { ...original, value: expanded } : original;
+      // Potwierdzona jest kwota, którą cytat zawiera jako całą liczbę (a nie jej końcówkę albo
+      // liczbę sprzed mnożnika) i przy której stoi podana waluta.
       const verified =
         place !== null &&
         hasNumber(place.quote, amount.value) &&
+        place.matches.every((match) => supportsAmount(place.page.text, match, amount.value)) &&
         currencyAgrees(amount.currency, amount.value, [
           place.quote,
           textAround(place.page.text, place.matches[0]),
@@ -294,7 +321,21 @@ export function buildAnalysis(input: BuildInput): Analysis {
               )
             : null,
       };
-      return { item, place };
+      return { item, place, original };
+    })
+    // Niepotwierdzona kwota, przy której opis albo cytat mówi o tysiącach, milionach lub
+    // miliardach, nie trafia do tabeli: jej wartość może być błędna o kilka rzędów wielkości.
+    // Idzie do ostrzeżeń razem z odpowiedzią modelu, żeby człowiek mógł ją sprawdzić.
+    .filter(({ item, original }) => {
+      if (item.verified || !mentionsMultiplier(`${original.context} ${original.quote}`))
+        return true;
+      scaleDoubts.push({
+        value: original.value,
+        currency: original.currency,
+        context: original.context,
+        page: item.sourcePage,
+      });
+      return false;
     })
     .filter(({ item }) =>
       firstTime(`${item.value}|${item.currency}|${item.sourcePage}|${item.quote || item.context}`),
@@ -303,16 +344,23 @@ export function buildAnalysis(input: BuildInput): Analysis {
 
   const datesInDocument = response.dates
     .map((date) => ({ date, place: locate(date.quote, date.sourcePage) }))
-    // Zostaje data wypisana w dokumencie. Wyjątek dla zapisów, których kod nie umie przeczytać
-    // (np. miesiąc w innym języku): wystarczy odnaleziony cytat z rokiem tej daty, o ile kod
-    // nie widzi w nim żadnej innej daty. Cytat z inną datą oznacza, że model swoją wyliczył.
-    .filter(
-      ({ date, place }) =>
-        allDates.has(date.date) ||
-        (place !== null &&
-          place.quote.includes(date.date.slice(0, 4)) &&
-          dateCandidates(place.quote, monthFirst).size === 0),
-    );
+    // Która data zostaje. Rozstrzyga cytat, jeśli go odnaleziono:
+    //  - kod czyta w cytacie daty: zostaje tylko data, która jest wśród nich (inna znaczy,
+    //    że model swoją wyliczył albo pomylił),
+    //  - kod nie umie przeczytać w cytacie daty (np. miesiąc w innym języku): cytat musi
+    //    zawierać rok i dzień tej daty jako osobne liczby. Sam miesiąc i rok ("od lipca
+    //    2022 r.") nie uzasadniają dnia, który model dopisał od siebie.
+    // Bez odnalezionego cytatu albo bez roku w cytacie data zostaje (jako niepotwierdzona)
+    // tylko wtedy, gdy jest wypisana gdzieś w dokumencie.
+    .filter(({ date, place }) => {
+      if (!place) return allDates.has(date.date);
+      const readable = dateCandidates(place.quote, monthFirst);
+      if (readable.size > 0) return readable.has(date.date);
+      const numbers: string[] = place.quote.match(/\d+/g) ?? [];
+      if (!numbers.includes(date.date.slice(0, 4))) return allDates.has(date.date);
+      const day = Number(date.date.slice(-2));
+      return numbers.some((number) => number.length <= 2 && Number(number) === day);
+    });
   const dateRows = datesInDocument
     .map(({ date, place }) => {
       const holds = (text: string) => dateCandidates(text, monthFirst).has(date.date);
@@ -355,7 +403,8 @@ export function buildAnalysis(input: BuildInput): Analysis {
       (response.dates.length - datesInDocument.length),
     notMoney: amountsInDocument.length - money.length,
     incomplete: response.incompleteItems ?? 0,
-    duplicates: money.length - amounts.length + (datesInDocument.length - dates.length),
+    duplicates:
+      money.length - scaleDoubts.length - amounts.length + (datesInDocument.length - dates.length),
   };
 
   // Terminy podane regułą i datą. Model wskazał trzy fragmenty; tutaj sprawdzamy, czy każdy
@@ -583,6 +632,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
     datesMissing: dates.length === 0 && allDates.size >= 3,
     datesInText: allDates.size,
     unverified: [...amounts, ...dates].filter((item) => !item.verified).length,
+    scaleDoubts,
     doubtful: [...amounts, ...dates].filter((item) => item.contextIssue).length,
     omitted,
     amountsFromModel: response.amounts.length,

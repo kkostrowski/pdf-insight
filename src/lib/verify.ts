@@ -115,6 +115,71 @@ function numberSpans(flat: string): NumberSpan[] {
   return spans;
 }
 
+/** Czy tekst wymienia słowo-mnożnik (tys, mln, mld, thousand, million, billion) jako osobny wyraz. */
+export function mentionsMultiplier(text: string): boolean {
+  return /(?<!\p{L})(?:tys|mln|mld|thousand|million|billion)(?!\p{L})/iu.test(text);
+}
+
+/**
+ * Rozwija kwotę zapisaną z mnożnikiem do pełnej wartości: dla cytatu "26,7 mld zł" i wartości
+ * 26,7 od modelu zwraca 26 700 000 000. Model czasem przepisuje samą liczbę sprzed mnożnika,
+ * a "26,7 PLN" to zupełnie inna kwota niż ta w dokumencie.
+ * Rozwijamy tylko wtedy, gdy nie ma wątpliwości: w cytacie jest dokładnie jedna kwota
+ * z mnożnikiem i walutą, waluta zgadza się z podaną przez model, liczba przed mnożnikiem to
+ * dokładnie wartość od modelu i ta sama liczba nie stoi w cytacie drugi raz bez mnożnika.
+ * W każdym innym razie zwraca null (wtedy wartość zostaje bez zmian i bez potwierdzenia).
+ * Zgodność z samą stroną dokumentu sprawdza osobno supportsAmount.
+ */
+export function expandedAmount(quote: string, value: number, currency: string): number | null {
+  const flat = flatten(quote);
+  const amounts = [
+    ...flat.matchAll(
+      /(?<![\d.,])(\d+(?:[.,]\d+)?) *(tys|mln|mld|thousand|million|billion)\.? *(zł|PLN|USD|EUR|€)(?!\p{L})/giu,
+    ),
+  ];
+  if (amounts.length !== 1 || value <= 0) return null;
+  const [whole, raw, unit, symbol] = amounts[0];
+  const code =
+    symbol === '€' ? 'EUR' : symbol.toLowerCase() === 'zł' ? 'PLN' : symbol.toUpperCase();
+  const readings = interpretations(raw);
+  if (code !== currency || readings.length !== 1 || readings[0] !== value) return null;
+  if (hasNumber(flat.replace(whole, ''), value)) return null;
+  // Zaokrąglamy do groszy, żeby mnożenie ułamka nie zostawiło ogona typu 0,30000000004.
+  const cents = Math.round(value * MULTIPLIERS[unit.toLowerCase()] * 100);
+  return Number.isSafeInteger(cents) ? cents / 100 : null;
+}
+
+/**
+ * Czy w miejscu cytatu na stronie stoi dokładnie kwota "value", czytana jako cała liczba.
+ * Sam cytat tego nie dowodzi: model może go urwać w środku liczby ("500 PLN" z zapisu
+ * "184 500 PLN") albo tuż przed mnożnikiem ("4,2" z zapisu "4,2 mln zł"). Dlatego czytamy
+ * liczby z tekstu strony, a nie z cytatu: bierzemy tylko te, które w całości mieszczą się
+ * w cytacie, i każdą razem z mnożnikiem stojącym za nią na stronie (także już poza cytatem).
+ * Liczba ze znakiem procentu to nie kwota. Zapis dwuznaczny ("2,400": dwa i cztery dziesiąte
+ * albo dwa tysiące czterysta) wystarczy, że zgodzi się w jednym z odczytań.
+ * Pozycje cytatu odnoszą się do tekstu po normalizacji NFKC, więc tak samo czytamy stronę.
+ */
+export function supportsAmount(pageText: string, match: QuoteMatch, value: number): boolean {
+  const text = pageText.normalize('NFKC');
+  const parts = match.parts ?? [match];
+  // Cała liczba: grupy po trzy cyfry oddzielone odstępem albo znakiem, potem ewentualny ułamek.
+  const pattern =
+    /\d{1,3}(?:\s+\d{3}(?!\d))+(?:[.,]\d+)?|\d{1,3}(?:[.,]\d{3}(?!\d))+(?:[.,]\d+)?|\d+(?:[.,]\d+)?/gu;
+  for (const token of text.matchAll(pattern)) {
+    const start = token.index;
+    if (start >= match.end) break;
+    const end = start + token[0].length;
+    if (!parts.some((part) => part.start <= start && end <= part.end)) continue;
+    const after = text.slice(end, end + 32).trimStart();
+    if (after.startsWith('%')) continue;
+    const unit = /^(tys|mln|mld|thousand|million|billion)(?!\p{L})/iu.exec(after);
+    const factor = unit ? MULTIPLIERS[unit[1].toLowerCase()] : 1;
+    const readings = interpretations(flatten(token[0]));
+    if (readings.some((reading) => Math.abs(reading * factor - value) < 0.005)) return true;
+  }
+  return false;
+}
+
 /** Zbiór wszystkich liczb odczytanych z tekstu (patrz numberSpans). */
 export function numberCandidates(text: string): Set<number> {
   return new Set(numberSpans(flatten(text)).flatMap((span) => span.values));
