@@ -34,18 +34,20 @@ export class ProviderError extends Error {
 export type OcrPageOutcome =
   { status: 'read'; blocks: OcrBlock[] } | { status: 'empty' | 'incomplete' | 'failed' };
 
-/** Dostawca OCR: z obrazu strony robi listę bloków we wspólnym formacie aplikacji. */
+/** Dostawca OCR: z obrazów stron robi listy bloków we wspólnym formacie aplikacji. */
 export interface OcrProvider {
   /** Nazwa do dziennika i komunikatów. */
   readonly name: string;
   /** Czy dostawca ma komplet ustawień (klucz API). */
   readonly ready: boolean;
   /**
-   * Rozpoznaje jedną stronę (obraz JPEG) i mówi wprost, jak to się skończyło.
+   * Rozpoznaje strony podane jako obrazy JPEG w jednym wywołaniu usługi i dla każdej mówi
+   * wprost, jak to się skończyło. Wyniki są w kolejności podanych obrazów i jest ich tyle samo.
+   * Jak wysłać kilka stron naraz, decyduje adapter (np. pakuje je do jednego pliku).
    * Błąd połączenia albo kod błędu HTTP zgłasza wyjątkiem. "signal" przerywa wywołanie
    * po upływie czasu albo gdy klient zrezygnował.
    */
-  recognize(jpeg: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<OcrPageOutcome>;
+  recognize(jpegs: Array<Uint8Array<ArrayBuffer>>, signal: AbortSignal): Promise<OcrPageOutcome[]>;
 }
 
 /** Dostawca modelu językowego: dostaje rozmowę, zwraca odpowiedź w postaci tekstu JSON. */

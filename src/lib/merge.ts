@@ -277,22 +277,3 @@ export function toOcrRead(page: OcrPageResult): OcrRead {
   if (status === 'read') return page.blocks.length > 0 ? page.blocks : 'failed';
   return status === 'empty' ? [] : status;
 }
-
-/** Strona z mniejszą ilością tekstu w pliku to zapewne skan (czasem z samą tekstową stopką). */
-const SPARSE_PAGE_CHARS = 300;
-
-/**
- * Wybiera strony do OCR. Gdy dokument mieści się w limicie, bierzemy wszystkie.
- * Gdy jest dłuższy: najpierw strony z małą ilością tekstu (skany, także te z tekstową
- * stopką), bo ich treści nie da się odczytać inaczej; potem kolejne od początku.
- */
-export function chooseOcrPages(pages: NativePage[], limit: number): number[] {
-  if (pages.length <= limit) return pages.map((page) => page.page);
-  const chars = (page: NativePage) => page.pieces.reduce((sum, piece) => sum + piece.str.length, 0);
-  const sparse = pages.filter((page) => chars(page) < SPARSE_PAGE_CHARS);
-  const rest = pages.filter((page) => chars(page) >= SPARSE_PAGE_CHARS);
-  return [...sparse, ...rest]
-    .slice(0, limit)
-    .map((page) => page.page)
-    .sort((a, b) => a - b);
-}

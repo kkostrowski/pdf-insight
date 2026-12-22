@@ -1,10 +1,9 @@
 import type { z } from 'zod';
-import { OCR_BATCH_CHARS, OCR_PAGES_PER_REQUEST } from '../../shared/limits';
 import {
   AnalyzeResponseSchema,
   ApiErrorSchema,
   OcrResponseSchema,
-  type OcrPageResult,
+  type OcrResponse,
   type PageText,
 } from '../../shared/schema';
 
@@ -73,58 +72,14 @@ async function post<T>(
 }
 
 /**
- * Dzieli listę na paczki, których łączny rozmiar nie przekracza "maxSize", a liczba
- * elementów "maxCount". Element większy niż cały limit dostaje własną paczkę.
+ * Wysyła jedną paczkę obrazów stron do rozpoznania (OCR). Zwraca wynik każdej strony
+ * i pomiar czasu z serwera. Podziałem dokumentu na paczki zajmuje się lib/ocrPacks.
  */
-export function batchBySize<T>(
-  items: T[],
-  sizeOf: (item: T) => number,
-  maxSize: number,
-  maxCount = Infinity,
-): T[][] {
-  const batches: T[][] = [];
-  let size = 0;
-  for (const item of items) {
-    const last = batches[batches.length - 1];
-    if (!last || size + sizeOf(item) > maxSize || last.length >= maxCount) {
-      batches.push([]);
-      size = 0;
-    }
-    batches[batches.length - 1].push(item);
-    size += sizeOf(item);
-  }
-  return batches;
-}
-
-/**
- * Wysyła obrazy stron do rozpoznania (OCR), w paczkach o ograniczonym rozmiarze i liczbie
- * stron, żeby żadne żądanie nie przekroczyło limitu serwera. Zwraca wyniki stron z paczek,
- * które się powiodły. Strony z nieudanej paczki po prostu nie mają wyniku, a wywołujący
- * oznacza je jako nieporównane z obrazem. Rezygnację użytkownika i przekroczony limit
- * żądań przekazujemy dalej jako błąd.
- */
-export async function postOcr(
+export function postOcrPack(
   pages: Array<{ page: number; image: string }>,
   signal: AbortSignal,
-): Promise<OcrPageResult[]> {
-  const batches = batchBySize(
-    pages,
-    (page) => page.image.length,
-    OCR_BATCH_CHARS,
-    OCR_PAGES_PER_REQUEST,
-  );
-  const outcomes = await Promise.allSettled(
-    batches.map((batch) => post('/ocr', { pages: batch }, OcrResponseSchema, signal)),
-  );
-  signal.throwIfAborted();
-  const results: OcrPageResult[] = [];
-  for (const outcome of outcomes) {
-    if (outcome.status === 'fulfilled') results.push(...outcome.value.pages);
-    else if (outcome.reason instanceof ApiError && outcome.reason.code === 'RATE_LIMITED') {
-      throw outcome.reason;
-    }
-  }
-  return results;
+): Promise<OcrResponse> {
+  return post('/ocr', { pages }, OcrResponseSchema, signal);
 }
 
 /** Wysyła tekst stron do analizy AI. Zwraca sprawdzony wynik modelu i nazwę modelu. */

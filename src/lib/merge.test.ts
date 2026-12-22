@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OcrBlock } from '../../shared/schema';
-import { chooseOcrPages, digitDiff, mergePage, toOcrRead } from './merge';
+import { digitDiff, mergePage, toOcrRead } from './merge';
 import type { NativePage, NativePiece } from './types';
 
 /** Blok OCR we wspólnym formacie aplikacji: rodzaj, prostokąt i tekst. */
@@ -241,23 +241,5 @@ describe('digitDiff', () => {
 
   it('uznaje za zgodne te same liczby w innym układzie odstępów', () => {
     expect(digitDiff('317\n400,00 zł', '317 400,00 zł')).toBeNull();
-  });
-});
-
-describe('chooseOcrPages', () => {
-  const textPage = (n: number): NativePage => ({
-    page: n,
-    pieces: [piece('tekst '.repeat(100), 1, 1)],
-  });
-  const scanPage = (n: number): NativePage => ({ page: n, pieces: [] });
-
-  it('bierze wszystkie strony, gdy mieszczą się w limicie', () => {
-    expect(chooseOcrPages([textPage(1), scanPage(2)], 5)).toEqual([1, 2]);
-  });
-
-  it('przy długim dokumencie zaczyna od skanów, także tych z samą tekstową stopką', () => {
-    const footerOnly: NativePage = { page: 5, pieces: [piece('Strona 5 z 6', 500, 960)] };
-    const pages = [textPage(1), textPage(2), textPage(3), scanPage(4), footerOnly, textPage(6)];
-    expect(chooseOcrPages(pages, 3)).toEqual([1, 4, 5]);
   });
 });

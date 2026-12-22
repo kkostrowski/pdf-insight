@@ -13,17 +13,19 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
 /**
- * Dolicza jedno żądanie do licznika o podanej nazwie.
+ * Dolicza "cost" jednostek (zwykle jedno żądanie) do licznika o podanej nazwie.
  * Zwraca null, gdy limit nie jest przekroczony, albo liczbę sekund do wyzerowania licznika.
+ * Żądanie, które by limit przekroczyło, nie jest doliczane.
  */
-function hit(key: string, limit: number, windowMs: number, now: number): number | null {
+function hit(key: string, limit: number, windowMs: number, now: number, cost = 1): number | null {
   const counter = counters.get(key);
   if (!counter || counter.resetAt <= now) {
-    counters.set(key, { count: 1, resetAt: now + windowMs });
+    if (cost > limit) return Math.ceil(windowMs / 1000);
+    counters.set(key, { count: cost, resetAt: now + windowMs });
     return null;
   }
-  if (counter.count >= limit) return Math.ceil((counter.resetAt - now) / 1000);
-  counter.count += 1;
+  if (counter.count + cost > limit) return Math.ceil((counter.resetAt - now) / 1000);
+  counter.count += cost;
   return null;
 }
 
@@ -36,15 +38,31 @@ function cleanup(now: number): void {
 }
 
 /**
- * Sprawdza limity dla adresu IP i ścieżki: na minutę, na dobę oraz łączny dobowy dla wszystkich.
+ * Sprawdza limit żądań dla adresu IP i ścieżki, zanim serwer przeczyta treść żądania.
+ * Analizy (/analyze): na minutę, na dobę i łącznie na dobę dla wszystkich.
+ * Odczyt obrazu (/ocr): tylko żądania na minutę; dobowy budżet liczy osobno checkOcrPages,
+ * bo zależy od liczby stron, a tę znamy dopiero po przeczytaniu żądania.
  * Zwraca null (wolno) albo liczbę sekund, po których można spróbować ponownie.
  */
 export function checkRateLimit(ip: string, route: string, now: number = Date.now()): number | null {
   cleanup(now);
+  if (route === '/ocr') return hit(`min:${route}:${ip}`, config.ocrRequestsPerMinute, MINUTE, now);
   return (
     hit(`min:${route}:${ip}`, config.perMinute, MINUTE, now) ??
     hit(`day:${route}:${ip}`, config.perDay, DAY, now) ??
     hit(`all:${route}`, config.globalPerDay, DAY, now)
+  );
+}
+
+/**
+ * Dolicza strony wysłane do OCR do dobowego budżetu adresu IP i do budżetu wspólnego.
+ * Liczbę stron serwer bierze z faktycznej zawartości żądania, nie z deklaracji przeglądarki.
+ * Zwraca null (wolno) albo liczbę sekund do odnowienia budżetu.
+ */
+export function checkOcrPages(ip: string, pages: number, now: number = Date.now()): number | null {
+  return (
+    hit(`pages:${ip}`, config.ocrPagesPerDay, DAY, now, pages) ??
+    hit('pages:all', config.ocrPagesGlobalPerDay, DAY, now, pages)
   );
 }
 

@@ -1,5 +1,6 @@
 import type { OcrBlock } from '../../../shared/schema';
 import { config } from '../config';
+import { packJpegsAsPdf } from '../pdfPack';
 import { ProviderError, type OcrPageOutcome, type OcrProvider } from './types';
 
 // Adapter OCR dla usługi DeepSeek.
@@ -98,7 +99,8 @@ export function readDeepseekResponse(data: unknown, expected: number): OcrPageOu
     Array.from({ length: expected }, () => ({ status: 'failed' }));
   if (!isRecord(data) || data.error || !Array.isArray(data.pages)) return rejected();
   const pages: unknown[] = data.pages;
-  if (data.page_count != null && data.page_count !== expected) return rejected();
+  const count = data.page_count;
+  if (count !== undefined && count !== null && count !== expected) return rejected();
   if (pages.length > expected) return rejected();
 
   if (expected === 1) {
@@ -124,16 +126,27 @@ export const deepseekOcr: OcrProvider = {
   name: 'deepseek-ocr',
   ready: Boolean(config.deepseekApiKey),
 
-  /** Jedno wywołanie usługi dla jednej strony. */
-  async recognize(jpeg, signal) {
+  /**
+   * Jedno wywołanie usługi. Jedną stronę wysyłamy jako obraz JPEG, kilka stron jako jeden
+   * plik PDF złożony z tych samych obrazów (bez przeliczania pikseli i bez warstwy tekstu).
+   * Plik idzie jako dane binarne. Numery stron dokumentu zna tylko nasz serwer: usługa
+   * dostaje strony w kolejności i oddaje ich pozycje, które sprawdza readDeepseekResponse.
+   */
+  async recognize(jpegs, signal) {
+    const single = jpegs.length === 1;
+    const file = single
+      ? new Blob([jpegs[0]], { type: 'image/jpeg' })
+      : new Blob([packJpegsAsPdf(jpegs)], { type: 'application/pdf' });
     const form = new FormData();
     form.append('purpose', 'rich_layout_recognition');
-    form.append('file', new Blob([jpeg], { type: 'image/jpeg' }), 'page.jpg');
+    form.append('file', file, single ? 'page.jpg' : 'pages.pdf');
 
     const response = await fetch(OCR_URL, {
       method: 'POST',
       headers: { Authorization: `Bearer ${config.deepseekApiKey}` },
       body: form,
+      // Nie idziemy za przekierowaniem: klucz API nie może trafić pod inny adres.
+      redirect: 'error',
       signal,
     });
     if (!response.ok) {
@@ -142,6 +155,6 @@ export const deepseekOcr: OcrProvider = {
         response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status);
       throw new ProviderError(`OCR HTTP ${response.status}`, permanent);
     }
-    return readDeepseekResponse(await response.json(), 1)[0];
+    return readDeepseekResponse(await response.json(), jpegs.length);
   },
 };

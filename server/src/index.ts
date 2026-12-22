@@ -4,9 +4,9 @@ import { AnalyzeRequestSchema, OcrRequestSchema } from '../../shared/schema';
 import { analyzePages } from './analyze';
 import { config } from './config';
 import { HttpError, readJsonBody, sendJson } from './http';
-import { ocrPage } from './ocr';
+import { ocrPages } from './ocr';
 import { llmProvider, ocrProvider } from './providers';
-import { checkRateLimit } from './rateLimit';
+import { checkOcrPages, checkRateLimit } from './rateLimit';
 
 // Backend PDF Insight: mały serwer-pośrednik między stroną a usługą AI.
 // Po co istnieje: GitHub Pages hostuje tylko pliki, a klucz API nie może trafić do przeglądarki.
@@ -43,18 +43,39 @@ function waitText(seconds: number): string {
   return seconds < 90 ? `za ${seconds} s` : `za ${Math.ceil(seconds / 60)} min`;
 }
 
-/** /ocr: przyjmuje obrazy stron, zwraca rozpoznany tekst z układem każdej strony. */
+/**
+ * /ocr: przyjmuje obrazy stron (jedną paczkę dokumentu), zwraca rozpoznany tekst z układem
+ * każdej strony. Numer strony dokumentu zna tylko ta funkcja: usługa OCR dostaje obrazy
+ * w kolejności, a wynik wraca pod numerem, pod którym przeglądarka przysłała dany obraz.
+ */
 async function handleOcr(
   req: IncomingMessage,
   gone: AbortSignal,
+  ip: string,
 ): Promise<{ body: unknown; info: object }> {
   const parsed = OcrRequestSchema.safeParse(await readJsonBody(req, config.maxOcrBodyBytes));
   if (!parsed.success) {
     throw new HttpError(400, 'INVALID_REQUEST', 'Nieprawidłowe dane stron do rozpoznania.');
   }
-  const results = await Promise.all(
-    parsed.data.pages.map(async ({ page, image }) => ({ page, ...(await ocrPage(image, gone)) })),
+  const sent = parsed.data.pages;
+  // Ten sam numer strony dwa razy w jednej paczce: nie wiadomo, który obraz jest właściwy.
+  if (new Set(sent.map(({ page }) => page)).size !== sent.length) {
+    throw new HttpError(400, 'INVALID_REQUEST', 'Numery stron w żądaniu powtarzają się.');
+  }
+  const wait = checkOcrPages(ip, sent.length);
+  if (wait !== null) {
+    throw new HttpError(
+      429,
+      'RATE_LIMITED',
+      `Wyczerpany dzienny limit stron do odczytu obrazu. Spróbuj ponownie ${waitText(wait)}.`,
+      wait,
+    );
+  }
+  const { pages, timing } = await ocrPages(
+    sent.map(({ image }) => image),
+    gone,
   );
+  const results = sent.map(({ page }, index) => ({ page, ...pages[index] }));
   // "ok" zostaje dla starszej wersji strony: prawda tylko wtedy, gdy usługa poprawnie
   // odpowiedziała (treścią albo pustą stroną). Nowa wersja czyta dokładniejsze "status".
   const count = (status: string) => results.filter((result) => result.status === status).length;
@@ -66,13 +87,17 @@ async function handleOcr(
         ok: status === 'read' || status === 'empty',
         blocks,
       })),
+      timing,
     },
     info: {
       pages: results.length,
       empty: count('empty'),
       incomplete: count('incomplete'),
       failed: count('failed'),
-      retries: results.reduce((sum, result) => sum + result.attempts - 1, 0),
+      retried: timing.retried,
+      queueMs: timing.queueMs,
+      packMs: timing.packMs,
+      singleMs: timing.singleMs,
     },
   };
 }
@@ -161,7 +186,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (!origin || !config.allowedOrigins.includes(origin)) {
       throw new HttpError(403, 'FORBIDDEN', 'Żądanie z niedozwolonej domeny.');
     }
-    const wait = checkRateLimit(clientIp(req), path);
+    const ip = clientIp(req);
+    const wait = checkRateLimit(ip, path);
     if (wait !== null) {
       throw new HttpError(
         429,
@@ -172,7 +198,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
 
     const outcome =
-      path === '/ocr' ? await handleOcr(req, gone.signal) : await handleAnalyze(req, gone.signal);
+      path === '/ocr'
+        ? await handleOcr(req, gone.signal, ip)
+        : await handleAnalyze(req, gone.signal);
     info = outcome.info;
     sendJson(res, 200, outcome.body, cors);
   } catch (error) {

@@ -24,23 +24,41 @@ export const config = {
   /** Siła "namysłu" modelu przy opisie dokumentu: none | low | high | max. Niższa = szybciej. */
   effort: process.env.LLM_EFFORT ?? 'low',
 
-  /** Limity żądań na jeden adres IP i łączny limit dobowy (ochrona portfela). */
+  /** Limity analiz (/analyze) na jeden adres IP i łączny limit dobowy (ochrona portfela). */
   perMinute: 10,
   perDay: 80,
   globalPerDay: 600,
+  /**
+   * Limity odczytu obrazu (/ocr). Dokument idzie w paczkach, więc jedna analiza to kilka
+   * żądań: na minutę liczymy żądania, a na dobę strony, bo to za stronę płaci się dostawcy.
+   * 60 żądań to np. trzy dokumenty po 300 stron. Dobowy limit stron z jednego adresu
+   * i łączny dla wszystkich ogranicza koszt niezależnie od tego, co deklaruje przeglądarka.
+   */
+  ocrRequestsPerMinute: 60,
+  ocrPagesPerDay: 3000,
+  ocrPagesGlobalPerDay: 20_000,
 
   /** Największy rozmiar żądania w bajtach: osobno dla obrazów stron i dla tekstu. */
   maxOcrBodyBytes: 16 * 1024 * 1024,
   maxAnalyzeBodyBytes: 3 * 1024 * 1024,
 
-  /** Ile stron naraz wysyłamy do OCR (DeepSeek pozwala na 15 równoległych). */
+  /**
+   * Ile wywołań usługi OCR prowadzimy naraz (DeepSeek pozwala na 15 równoległych).
+   * Wywołaniem jest paczka stron albo pojedyncza strona czytana ponownie.
+   */
   ocrConcurrency: 12,
   /**
-   * Limity czasu w milisekundach. Typowo OCR strony trwa 2–4 s, a odpowiedź modelu 6–17 s.
-   * Jedna strona ma na OCR łącznie ocrBudgetMs (ze wszystkimi ponowieniami), a jedna próba
-   * modelu llmTimeoutMs: dwie próby mieszczą się w 90 s, po których przeglądarka przestaje czekać.
+   * Limity czasu w milisekundach. Typowo paczka 15 stron wraca po 5–7 s, pojedyncza strona
+   * po 2–4 s, a odpowiedź modelu po 6–17 s.
+   *  - ocrPackTimeoutMs: najdłuższe czekanie na odpowiedź o całej paczce,
+   *  - ocrTimeoutMs i ocrBudgetMs: jedna próba pojedynczej strony i wszystkie jej próby razem,
+   *  - ocrRequestBudgetMs: całe żądanie /ocr (paczka i ponowienia braków),
+   *  - llmTimeoutMs: jedna próba modelu; dwie mieszczą się w 90 s, po których przeglądarka
+   *    przestaje czekać.
    */
+  ocrPackTimeoutMs: 20_000,
   ocrTimeoutMs: 10_000,
   ocrBudgetMs: 15_000,
+  ocrRequestBudgetMs: 30_000,
   llmTimeoutMs: 40_000,
 };

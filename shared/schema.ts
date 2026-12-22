@@ -510,6 +510,16 @@ export const OcrResponseSchema = z.object({
       blocks: z.array(OcrBlockSchema),
     }),
   ),
+  // Pomiar żądania na serwerze (kolejka, paczka, odczyty pojedyncze), bez treści.
+  // Starszy serwer tego nie przysyła.
+  timing: z
+    .object({
+      queueMs: z.number().min(0),
+      packMs: z.number().min(0),
+      singleMs: z.number().min(0),
+      retried: z.number().int().min(0),
+    })
+    .optional(),
 });
 
 export const AnalyzeRequestSchema = z.object({
@@ -559,4 +569,5 @@ export type PageCheck = z.infer<typeof PageCheckSchema>;
 export type PageText = z.infer<typeof AnalyzeRequestSchema>['pages'][number];
 export type OcrBlock = z.infer<typeof OcrBlockSchema>;
 export type OcrStatus = (typeof OCR_STATUSES)[number];
-export type OcrPageResult = z.infer<typeof OcrResponseSchema>['pages'][number];
+export type OcrResponse = z.infer<typeof OcrResponseSchema>;
+export type OcrPageResult = OcrResponse['pages'][number];

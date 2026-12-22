@@ -1,16 +1,12 @@
-import {
-  hasEnoughContent,
-  MAX_PAGES,
-  MIN_WORDS,
-  OCR_PAGES_PER_ANALYSIS,
-} from '../../shared/limits';
+import { hasEnoughContent, MAX_PAGES, MIN_WORDS } from '../../shared/limits';
 import type { Analysis } from '../../shared/schema';
-import { postAnalyze, postOcr } from '../api/client';
+import { postAnalyze, postOcrPack } from '../api/client';
 import { buildAnalysis } from './analysis';
 import type { PageLayout } from './locate';
-import { CHECKED, chooseOcrPages, mergePage, toOcrRead } from './merge';
+import { CHECKED, mergePage } from './merge';
+import { createOcrPacks } from './ocrPacks';
 import { openPdf, readNativePage, renderPage } from './pdf';
-import { AppError, type NativePage, type OcrRead } from './types';
+import { AppError, type NativePage } from './types';
 
 /** Etapy pokazywane użytkownikowi w trakcie pracy. Każdy odpowiada prawdziwej czynności. */
 export type Step = 'read' | 'ocr' | 'ai' | 'verify';
@@ -19,7 +15,9 @@ export type Step = 'read' | 'ocr' | 'ai' | 'verify';
  * Cały przebieg analizy jednego pliku, od otwarcia PDF do gotowego wyniku.
  *
  * 1. Odczyt tekstu z PDF (w przeglądarce, plik nie jest nigdzie wysyłany w całości).
- * 2. Narysowanie stron: obraz idzie do OCR, a na pikselach sprawdzamy, czy tekst pliku widać.
+ * 2. Narysowanie KAŻDEJ strony: obraz idzie do OCR, a na pikselach sprawdzamy, czy tekst
+ *    pliku widać. Obrazy wychodzą paczkami w trakcie rysowania, więc serwer czyta pierwsze
+ *    strony, zanim przeglądarka narysuje ostatnie.
  * 3. Połączenie obu odczytów (merge) i odsianie tekstu niewidocznego.
  * 4. Analiza AI na serwerze.
  * 5. Kontrola wyniku z treścią dokumentu i walidacja schematem.
@@ -52,30 +50,32 @@ export async function runAnalysis(
       natives.push(await readNativePage(pdf, pageNumber));
       signal.throwIfAborted();
     }
+    const readDone = performance.now();
 
-    // 2. Obrazy stron do OCR (po kolei, żeby nie trzymać w pamięci wielu dużych obrazów naraz).
-    const images: Array<{ page: number; image: string }> = [];
-    for (const pageNumber of chooseOcrPages(natives, OCR_PAGES_PER_ANALYSIS)) {
-      onStep('read', `strona ${pageNumber} z ${total}`);
-      const rendered = await renderPage(pdf, natives[pageNumber - 1]);
-      natives[pageNumber - 1] = rendered.native;
-      images.push({ page: pageNumber, image: rendered.image });
+    // 2. Obrazy stron do OCR. Strony rysujemy po kolei (jedno płótno naraz), a każda pełna
+    // paczka wychodzi do serwera od razu. Wynik OCR każdej strony to bloki, 'incomplete'
+    // (odpowiedź ucięta) albo 'failed' (brak poprawnej odpowiedzi). Kłopot z OCR nie przerywa
+    // analizy: zostaje tekst z pliku i ostrzeżenie z numerem strony.
+    const packs = createOcrPacks((pages) => postOcrPack(pages, signal), signal);
+    let renderMs = 0;
+    for (const native of natives) {
+      onStep('read', `strona ${native.page} z ${total}`);
+      const renderStarted = performance.now();
+      const rendered = await renderPage(pdf, native);
+      renderMs += performance.now() - renderStarted;
+      natives[native.page - 1] = rendered.native;
+      packs.add({ page: native.page, image: rendered.image });
       signal.throwIfAborted();
     }
-
-    // Wynik OCR każdej strony: bloki, 'incomplete' (odpowiedź ucięta), 'failed' (wysłana, ale
-    // bez odpowiedzi) albo 'skipped' (niewysłana). Kłopot z OCR nie przerywa analizy: zostaje
-    // tekst z pliku i ostrzeżenie z numerem strony.
     onStep('ocr');
-    const reads = new Map<number, OcrRead>(images.map(({ page }) => [page, 'failed']));
-    for (const page of await postOcr(images, signal)) reads.set(page.page, toOcrRead(page));
+    const { reads, timing: ocrTiming } = await packs.finish();
 
     // 3. Połączenie odczytów.
-    const merged = natives.map((native) => mergePage(native, reads.get(native.page) ?? 'skipped'));
+    const merged = natives.map((native) => mergePage(native, reads.get(native.page) ?? 'failed'));
     const text = merged.map((page) => page.text).join('\n');
     if (!hasEnoughContent(text)) {
       // Trzy różne przyczyny, trzy różne komunikaty. Ponowienie ma sens tylko przy awarii OCR.
-      if (merged.some((page) => !CHECKED.includes(page.check) && page.check !== 'skipped')) {
+      if (merged.some((page) => !CHECKED.includes(page.check))) {
         throw new AppError(
           'Nie udało się odczytać obrazu stron, a sam plik zawiera za mało tekstu (to zapewne skan). ' +
             'Usługa rozpoznawania tekstu nie odpowiedziała albo zwróciła niepełny wynik. Spróbuj ponownie za chwilę.',
@@ -97,7 +97,9 @@ export async function runAnalysis(
     const readable = merged
       .filter((page) => page.text)
       .map(({ page, text, source }) => ({ page, text, source }));
-    const { model, result } = await postAnalyze(readable, signal);
+    const analysisStarted = performance.now();
+    const { model, result, questions } = await postAnalyze(readable, signal);
+    const analysisDone = performance.now();
 
     // 5. Kontrola i złożenie końcowego wyniku.
     onStep('verify');
@@ -110,7 +112,19 @@ export async function runAnalysis(
       durationMs: performance.now() - started,
     });
     // Czas liczymy do gotowego, sprawdzonego wyniku: razem z kontrolą cytatów i schematem.
-    analysis.meta.durationMs = Math.round(performance.now() - started);
+    // Obok zapisujemy czas każdego etapu (same liczby), żeby było widać, na co poszedł.
+    const finished = performance.now();
+    analysis.meta.durationMs = Math.round(finished - started);
+    analysis.meta.timings = {
+      read: Math.round(readDone - started),
+      render: Math.round(renderMs),
+      ocr: Math.round(ocrTiming.total),
+      analysis: Math.round(analysisDone - analysisStarted),
+      verify: Math.round(finished - analysisDone),
+      ocrQueue: Math.round(ocrTiming.queue),
+      ocrService: Math.round(ocrTiming.service),
+      questions,
+    };
     const layouts = natives.map((native) => {
       const read = reads.get(native.page);
       return {
