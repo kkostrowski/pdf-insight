@@ -124,6 +124,13 @@ describe('findQuote', () => {
     expect(findQuote(page, 'Wartość 163')).toBeNull();
   });
 
+  it('liczba po znaku procentu to osobna liczba, a nie środek większej', () => {
+    // "100% 271 300" to dwie liczby; "100 271 300" i "1.271.300" to jedna, której nie wolno ciąć.
+    expect(findQuote('Razem 100% 271 300,00 zł', 'Razem ... 271 300,00 zł')).not.toBeNull();
+    expect(findQuote('Razem 100 271 300,00 zł', '271 300,00 zł')).toBeNull();
+    expect(findQuote('kwota 1.271.300 zł', '271.300 zł')).toBeNull();
+  });
+
   it('przyjmuje cytat skrócony wielokropkiem, gdy części stoją po kolei i blisko siebie', () => {
     const table =
       'Etap Zakres Kwota\nA1 Analiza i warsztaty 15% 3 400,00 zł\nA2 Wdrożenie 85% 9 100,00 zł';

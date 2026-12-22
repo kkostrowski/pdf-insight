@@ -297,21 +297,36 @@ const QUOTE_MARGIN = 24;
 /**
  * Czy dopasowanie przecinałoby liczbę: "1 PLN" wewnątrz "21 PLN" albo "200 zł" wewnątrz
  * "163 200 zł". Takie trafienie nie jest cytatem, tylko przypadkową zbieżnością cyfr.
+ * "glued" mówi, czy dwa słowa po obu stronach odstępu są na stronie jedną liczbą, czyli
+ * dzieli je sam odstęp albo znak grupy cyfr. W zapisie "100% 184 500,00 zł" liczbę 184 500
+ * poprzedza "100", ale stoi między nimi znak procentu, więc to dwie osobne liczby.
  */
-function cutsNumber(text: string, at: number, needle: string): boolean {
+function cutsNumber(
+  text: string,
+  at: number,
+  needle: string,
+  glued: (space: number) => boolean,
+): boolean {
   const before = text.slice(Math.max(0, at - 5), at);
   const after = text.slice(at + needle.length, at + needle.length + 5);
   const startsInside =
     /^\d/.test(needle) &&
-    (/\d$/.test(before) || (/^\d{3}(?!\d)/.test(needle) && /\d $/.test(before)));
-  const endsInside = /\d$/.test(needle) && (/^\d/.test(after) || /^ \d{3}(?!\d)/.test(after));
+    (/\d$/.test(before) || (/^\d{3}(?!\d)/.test(needle) && /\d $/.test(before) && glued(at - 1)));
+  const endsInside =
+    /\d$/.test(needle) &&
+    (/^\d/.test(after) || (/^ \d{3}(?!\d)/.test(after) && glued(at + needle.length)));
   return startsInside || endsInside;
 }
 
 /** Pierwsze wystąpienie "needle" od pozycji "from", które nie przecina liczby. -1, gdy brak. */
-function indexOfWhole(text: string, needle: string, from: number): number {
+function indexOfWhole(
+  text: string,
+  needle: string,
+  from: number,
+  glued: (space: number) => boolean,
+): number {
   let at = text.indexOf(needle, from);
-  while (at !== -1 && cutsNumber(text, at, needle)) at = text.indexOf(needle, at + 1);
+  while (at !== -1 && cutsNumber(text, at, needle, glued)) at = text.indexOf(needle, at + 1);
   return at;
 }
 
@@ -322,7 +337,10 @@ function indexOfWhole(text: string, needle: string, from: number): number {
  * Pozycje odnoszą się do tekstu po normalizacji NFKC (patrz textAround i clausesAt).
  */
 export function findQuotes(pageText: string, quote: string): QuoteMatch[] {
-  const { words, at } = wordsOf(pageText.normalize('NFKC'));
+  const page = pageText.normalize('NFKC');
+  const { words, at } = wordsOf(page);
+  // Czy dwa sąsiednie słowa dzieli na stronie tylko odstęp albo znak grupy cyfr (jedna liczba).
+  const glued = (space: number) => /^(?:\s+|[.,])$/.test(page.slice(at[space], at[space + 1]));
   const parts = quote
     .normalize('NFKC')
     .split(/\.{3,}|…/)
@@ -333,14 +351,14 @@ export function findQuotes(pageText: string, quote: string): QuoteMatch[] {
 
   // Pierwsza część może stać na stronie kilka razy; próbujemy od każdego jej wystąpienia.
   for (
-    let start = indexOfWhole(words, parts[0], 0);
+    let start = indexOfWhole(words, parts[0], 0, glued);
     start !== -1;
-    start = indexOfWhole(words, parts[0], start + 1)
+    start = indexOfWhole(words, parts[0], start + 1, glued)
   ) {
     let end = start + parts[0].length;
     const spans = [{ start: at[start], end: at[end - 1] + 1 }];
     const complete = parts.slice(1).every((part) => {
-      const next = indexOfWhole(words, part, end);
+      const next = indexOfWhole(words, part, end, glued);
       if (next === -1 || next - end > MAX_QUOTE_GAP) return false;
       end = next + part.length;
       spans.push({ start: at[next], end: at[end - 1] + 1 });
