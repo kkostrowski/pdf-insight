@@ -1,3 +1,4 @@
+import { indexReferences } from './references';
 import { hasEnoughContent, MAX_PAGES, MIN_WORDS } from '../../shared/limits';
 import { AnalysisSchema, type Analysis } from '../../shared/schema';
 import { postAnalyze, postOcrPack } from '../api/client';
@@ -113,6 +114,7 @@ export async function runAnalysis(
     });
     // Czas liczymy do gotowego, sprawdzonego wyniku: razem z kontrolą cytatów i schematem.
     // Obok zapisujemy czas każdego etapu (same liczby), żeby było widać, na co poszedł.
+    Object.assign(analysis, indexReferences(analysis, readable));
     const finished = performance.now();
     analysis.meta.durationMs = Math.round(finished - started);
     analysis.meta.timings = {

@@ -29,7 +29,7 @@ type View =
 export default function App() {
   const [view, setView] = useState<View>({ kind: 'idle' });
   const [history, setHistory] = useState<Analysis[]>(() => loadHistory());
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   // "Wyłącznik" bieżącej analizy. Nowa analiza przerywa poprzednią.
   const running = useRef<AbortController | null>(null);
 
@@ -44,7 +44,7 @@ export default function App() {
     running.current?.abort();
     const current = new AbortController();
     running.current = current;
-    setHistoryOpen(false);
+    historyDialog.current?.close();
 
     const problem = await validatePdfFile(file);
     if (current.signal.aborted) return;
@@ -83,7 +83,7 @@ export default function App() {
   /** Przerywa bieżącą pracę i wraca do ekranu startowego. */
   const reset = useCallback(() => {
     running.current?.abort();
-    setHistoryOpen(false);
+    historyDialog.current?.close();
     setView({ kind: 'idle' });
   }, []);
 
@@ -105,45 +105,49 @@ export default function App() {
         </button>
         {fileName && <span className="crumb">{fileName}</span>}
         <span className="grow" />
-        {view.kind === 'done' && (
-          <button type="button" className="outline" onClick={reset}>
-            Nowy plik
-          </button>
-        )}
-        {view.kind === 'idle' && (
+        {(view.kind === 'idle' || view.kind === 'done') && (
           <button
             type="button"
             className="outline"
-            aria-expanded={historyOpen}
-            onClick={() => setHistoryOpen((open) => !open)}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setHistory(loadHistory());
+              historyDialog.current?.showModal();
+            }}
           >
-            <HistoryIcon />
-            Historia ({history.length})
+            <HistoryIcon /> Historia ({history.length})
           </button>
         )}
       </header>
-
-      {view.kind === 'idle' && (
-        <Home
-          onFile={(file) => void start(file)}
-          history={
-            historyOpen && (
-              <HistoryPanel
-                items={history}
-                onOpen={(analysis) => {
-                  running.current?.abort();
-                  setHistoryOpen(false);
-                  setView({ kind: 'done', analysis, file: null, layouts: [] });
-                }}
-                onClear={() => {
-                  clearHistory();
-                  setHistory([]);
-                }}
-              />
-            )
-          }
+      <dialog
+        ref={historyDialog}
+        className="archive"
+        aria-labelledby="history-title"
+        onKeyDown={(event) => event.stopPropagation()}
+      >
+        <button type="button" className="dismiss" onClick={() => historyDialog.current?.close()}>
+          Zamknij historię ×
+        </button>
+        <HistoryPanel
+          items={history}
+          onOpen={(analysis) => {
+            historyDialog.current?.close();
+            if (view.kind === 'done' && view.analysis.meta.analyzedAt === analysis.meta.analyzedAt)
+              return;
+            running.current?.abort();
+            setView({ kind: 'done', analysis, file: null, layouts: [] });
+          }}
+          onClear={() => {
+            clearHistory();
+            setHistory([]);
+          }}
         />
-      )}
+        <p>
+          W tej przeglądarce zapisujemy do 10 wyników, bez plików PDF. Otwarcie wcześniejszej
+          analizy zastąpi bieżący widok.
+        </p>
+      </dialog>
+      {view.kind === 'idle' && <Home onFile={(file) => void start(file)} history={null} />}
       {view.kind === 'working' && (
         <Progress fileName={view.fileName} step={view.step} detail={view.detail} onCancel={reset} />
       )}

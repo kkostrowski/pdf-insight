@@ -46,9 +46,10 @@ interface Props {
 const SECTIONS = [
   { id: 'overview', label: 'Przegląd' },
   { id: 'warnings', label: 'Ostrzeżenia' },
+  { id: 'summary', label: 'Podsumowanie' },
   { id: 'amounts', label: 'Kwoty' },
   { id: 'dates', label: 'Daty' },
-  { id: 'entities', label: 'Strony i osoby' },
+  { id: 'entities', label: 'Podmioty' },
   { id: 'json', label: 'JSON' },
 ] as const;
 
@@ -137,7 +138,11 @@ function IssueItem({ item, tone, link }: { item: Entry; tone: Tone; link: Source
           {link.linked ? ' ↗' : ''}
         </small>
       </Row>
-      <ul className="sources">
+      <ul
+        className="sources"
+        onMouseEnter={() => link.linked && link.onPreview({ kind: 'issue', id: item.id })}
+        onMouseLeave={link.onLeave}
+      >
         {item.sources.map((source, index) => (
           <li key={`${source.page}-${index}`}>
             s. {source.page}: <q>{source.quote}</q>
@@ -189,7 +194,7 @@ function FactRows({
         // Wiersz bez cytatu nie ma miejsca do wskazania: pokazujemy samą stronę.
         const target: Target =
           fact.id && fact.quote.trim()
-            ? { kind: 'spot', key: fact.id }
+            ? { kind: 'group', key: fact.id }
             : {
                 kind: 'page',
                 page: fact.sourcePage,
@@ -205,6 +210,13 @@ function FactRows({
                 {fact.quote && <span className="quote">„{fact.quote}”</span>}
                 {!fact.verified && <em>Wartość niepotwierdzona cytatem z tej strony</em>}
                 {fact.contextIssue && <em>Opis do sprawdzenia: {fact.contextIssue}</em>}
+                {analysis.amountLinks
+                  ?.filter((l) => l.ids.includes(fact.id))
+                  .map((l) => (
+                    <em className="is-issue tone-relation" key={l.ids.join('-')}>
+                      {l.label}
+                    </em>
+                  ))}
                 {issuesOf(analysis, fact.id).map((issue) => (
                   <em key={issue.id} className={`is-issue tone-${toneOf(issue, analysis)}`}>
                     {KIND_LABELS[issue.kind]}: {issueTitle(issue)}
@@ -223,22 +235,41 @@ function FactRows({
 }
 
 /** Lista nazw (osoby, organizacje, słowa). Z podglądem każda nazwa szuka się w dokumencie. */
-function Chips({ items, empty, link }: { items: string[]; empty: string; link: SourceLink }) {
+function Chips({
+  items,
+  empty,
+  link,
+  refs = [],
+}: {
+  items: string[];
+  empty: string;
+  link: SourceLink;
+  refs?: Analysis['references'];
+}) {
   if (items.length === 0) return <p className="muted">{empty}</p>;
   return (
     <ul className="chips">
-      {items.map((item) => (
-        <li key={item}>
-          <Row
-            id={`name-${item}`}
-            target={{ kind: 'text', text: item, origin: `name-${item}` }}
-            className="chip"
-            link={link}
-          >
-            {item}
-          </Row>
-        </li>
-      ))}
+      {items.map((item) => {
+        const ref = refs.find((r) => r.label === item);
+        const id = ref?.id ?? 'name-' + item;
+        return (
+          <li key={item}>
+            <Row
+              id={id}
+              target={
+                ref ? { kind: 'group', key: id + ':0' } : { kind: 'text', text: item, origin: id }
+              }
+              className="chip"
+              link={link}
+            >
+              {item}
+              {ref && (
+                <small> · s. {pageRanges([...new Set(ref.sources.map((s) => s.page))])}</small>
+              )}
+            </Row>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -251,6 +282,10 @@ function Chips({ items, empty, link }: { items: string[]; empty: string; link: S
  */
 export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) {
   const { document: doc, findings, meta } = analysis;
+  const refs = analysis.references ?? [];
+  const more = refs.filter((r) => r.kind === 'amount');
+  const ids = refs.filter((r) => ['NIP', 'KRS', 'REGON'].includes(r.kind));
+  const addresses = refs.filter((r) => r.kind === 'address');
   const scroller = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const jsonBox = useRef<HTMLPreElement>(null);
@@ -264,6 +299,12 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
   const scopeNote = checkScopeNote(analysis);
   const warnings = findings.filter((finding) => finding.severity === 'warning');
   const notes = findings.filter((finding) => finding.severity === 'info');
+  const alertCount = warnings.length + groups.readingRisks.length;
+  const calm =
+    !alertCount &&
+    !groups.alarms.length &&
+    !scopeNote &&
+    meta.consistencyCheck?.status === 'completed';
   const confirmed = groups.alarms.filter((item) => item.certainty === 'confirmed').length;
   const check = meta.consistencyCheck;
   // Wynik jest niepełny (nieodczytane strony, kłopot z OCR albo urwana odpowiedź modelu):
@@ -319,6 +360,8 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
     if (check.status === 'timeout') {
       return 'Kontrola rozbieżności nie zdążyła się zakończyć. Brak pozycji nie oznacza, że ich nie ma.';
     }
+    if (check.status === 'completed' && !check.pairsCompared && !check.deadlinesCompared)
+      return 'Brak zapisów do porównania.';
     const pairs = plural(check.pairsCompared, 'parze', 'parach', 'parach');
     if (check.status === 'partial') {
       return `Nie wskazano rozbieżności w ${pairs} porównanych zapisów, ale kontrola objęła tylko część dokumentu.`;
@@ -335,6 +378,16 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
   return (
     <>
       <nav className="tabs" aria-label="Sekcje wyniku">
+        {link.linked && (
+          <button
+            type="button"
+            className="to-doc"
+            onClick={onShowDocument}
+            aria-label="Pokaż dokument PDF"
+          >
+            PDF ↗
+          </button>
+        )}
         {SECTIONS.map((item) => (
           <button
             type="button"
@@ -347,11 +400,6 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
             {item.label}
           </button>
         ))}
-        {link.linked && (
-          <button type="button" className="to-doc" onClick={onShowDocument}>
-            Dokument →
-          </button>
-        )}
       </nav>
 
       <div className="results" ref={scroller} onScroll={markSection}>
@@ -362,17 +410,22 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
           <h1 id="result-title" ref={heading} tabIndex={-1}>
             {doc.title ?? 'Dokument bez tytułu'}
           </h1>
-          <p className="lead-line">
-            {doc.type.charAt(0).toUpperCase() + doc.type.slice(1)} ·{' '}
-            {doc.date ? `data dokumentu: ${formatDate(doc.date)}` : 'bez daty dokumentu'}
-          </p>
+          <div className="export">
+            <p className="lead-line">
+              {doc.type.charAt(0).toUpperCase() + doc.type.slice(1)} ·{' '}
+              {doc.date ? `data dokumentu: ${formatDate(doc.date)}` : 'bez daty dokumentu'}
+            </p>
+            <button type="button" className="download" onClick={() => downloadJson(analysis)}>
+              Pobierz JSON ↓
+            </button>
+          </div>
           <p className="meta">
-            <span>{doc.fileName}</span>
+            <span className="source-file">{doc.fileName}</span>
             <span>
+              Porównano z obrazem{' '}
               <b>
-                {scope.compared.length} z {scope.total}
-              </b>{' '}
-              {scope.total === 1 ? 'strony porównanej' : 'stron porównanych'} z obrazem
+                {scope.compared.length}/{scope.total}
+              </b>
             </span>
             {scope.blank.length > 0 && (
               <span>
@@ -402,69 +455,75 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
               </span>
             )}
           </p>
-          <div className="export">
-            <div>
-              <b>Wynik w formacie JSON</b>
-              <small>Pełne dane, cytaty i rozbieżności</small>
-            </div>
-            <button type="button" className="download" onClick={() => downloadJson(analysis)}>
-              Pobierz JSON ↓
-            </button>
-          </div>
         </section>
 
-        <section id="sec-warnings" className="warnings" aria-labelledby="warnings-title">
-          <h2 className="warnings-title" id="warnings-title">
-            Ostrzeżenia
-          </h2>
-          <ul className="technical">
-            {warnings.length + groups.readingRisks.length === 0 && (
-              <li>Odczyt dokumentu nie zgłosił ostrzeżeń.</li>
-            )}
-            {warnings.map((finding) => {
-              const where = finding.pages.length > 0 ? `s. ${pageRanges(finding.pages)}` : '';
-              const id = `warn-${finding.type}`;
-              return (
-                <li key={finding.type + finding.description}>
-                  {finding.pages.length > 0 ? (
+        <section
+          id="sec-warnings"
+          className={calm ? 'warnings quiet' : 'warnings'}
+          aria-label="Ostrzeżenia i kontrola spójności"
+        >
+          {alertCount > 0 && (
+            <details className="read-alerts" open={incomplete || undefined}>
+              <summary>
+                {plural(alertCount, 'ostrzeżenie', 'ostrzeżenia', 'ostrzeżeń')} przy odczycie{' '}
+                <span> · szczegóły</span>
+                {warnings.length > 0 && (
+                  <small>
+                    {warnings
+                      .slice(0, 2)
+                      .map((w) => w.title)
+                      .join(' · ')}
+                    {warnings.length > 2 ? '…' : ''}
+                  </small>
+                )}
+              </summary>
+              <ul className="technical">
+                {warnings.map((finding, i) => {
+                  const where = finding.pages.length > 0 ? `s. ${pageRanges(finding.pages)}` : '';
+                  const id = `warn-${finding.type}-${i}`;
+                  return (
+                    <li key={finding.type + finding.description}>
+                      {finding.pages.length > 0 ? (
+                        <Row
+                          id={id}
+                          target={{
+                            kind: 'page',
+                            page: finding.pages[0],
+                            note: `${finding.title}. ${finding.description}`,
+                            origin: id,
+                          }}
+                          className="line"
+                          link={link}
+                        >
+                          <span className="where">{where}</span>
+                          <b>{finding.title}</b>
+                        </Row>
+                      ) : (
+                        <div className="line">
+                          <b>{finding.title}</b>
+                        </div>
+                      )}
+                      <p className="more">{finding.description}</p>
+                    </li>
+                  );
+                })}
+                {groups.readingRisks.map((item) => (
+                  <li key={item.id}>
                     <Row
-                      id={id}
-                      target={{
-                        kind: 'page',
-                        page: finding.pages[0],
-                        note: `${finding.title}. ${finding.description}`,
-                        origin: id,
-                      }}
+                      id={item.id}
+                      target={{ kind: 'issue', id: item.id }}
                       className="line"
                       link={link}
                     >
-                      <span className="where">{where}</span>
-                      <b>{finding.title}</b>
+                      <span className="where">s. {pageRanges(issuePages(item))}</span>
+                      <b>Możliwy błąd odczytu skanu: {issueTitle(item)}</b>
                     </Row>
-                  ) : (
-                    <div className="line">
-                      <b>{finding.title}</b>
-                    </div>
-                  )}
-                  <p className="more">{finding.description}</p>
-                </li>
-              );
-            })}
-            {groups.readingRisks.map((item) => (
-              <li key={item.id}>
-                <Row
-                  id={item.id}
-                  target={{ kind: 'issue', id: item.id }}
-                  className="line"
-                  link={link}
-                >
-                  <span className="where">s. {pageRanges(issuePages(item))}</span>
-                  <b>Możliwy błąd odczytu skanu: {issueTitle(item)}</b>
-                </Row>
-                <p className="more">{item.description}</p>
-              </li>
-            ))}
-          </ul>
+                    <p className="more">{item.description}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {incomplete && onRetry && (
             <p className="retry">
               <button type="button" className="primary" onClick={onRetry}>
@@ -480,6 +539,11 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
                 className={confirmed > 0 ? 'issues-toggle' : 'issues-toggle is-possible'}
                 aria-expanded={issuesOpen}
                 aria-controls="issue-list"
+                onMouseEnter={() => {
+                  if (!issuesOpen && link.linked)
+                    link.onPreview({ kind: 'issue', id: groups.alarms[0].id });
+                }}
+                onMouseLeave={link.onLeave}
                 onClick={() => setIssuesOpen((open) => !open)}
               >
                 <span>
@@ -497,6 +561,10 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
                 </span>
               </button>
               <ul className="issue-list" id="issue-list" hidden={!issuesOpen}>
+                <li className="tip">
+                  Czerwony oznacza różnicę z wyliczenia. Pomarańczowy wskazuje możliwą niezgodność,
+                  którą warto sprawdzić w PDF.
+                </li>
                 {groups.alarms.map((item) => (
                   <IssueItem key={item.id} item={item} tone={item.certainty} link={link} />
                 ))}
@@ -507,23 +575,19 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
           )}
           {scopeNote && (
             <p className="scope-note" role="note">
-              <b>Zakres kontroli rozbieżności:</b> {scopeNote}
+              {check?.status === 'completed' &&
+              check.pairsIncomplete > 0 &&
+              !scope.unreadable.length
+                ? `Sprawdzono ${check.pairsCompared} z ${check.pairsCompared + check.pairsIncomplete} par zapisów. W pozostałych brakowało cytatów.`
+                : scopeNote}
             </p>
           )}
         </section>
-        {groups.alarms.length > 0 && (
-          <p className="tip">
-            Czerwień oznacza różnicę, którą aplikacja sama wyliczyła. Pomarańcz oznacza możliwą
-            niezgodność wskazaną przez model AI: sprawdź ją w dokumencie.
-            {check && check.status !== 'completed'
-              ? ' Kontrola nie objęła całego dokumentu, więc lista może być niepełna.'
-              : ''}
-          </p>
-        )}
-
-        <section aria-labelledby="summary-title">
+        <section id="sec-summary" aria-labelledby="summary-title">
           <h2 id="summary-title">Podsumowanie</h2>
-          <p className="prose">{analysis.summary}</p>
+          <p className="prose" lang={doc.language}>
+            {analysis.summary}
+          </p>
           <h3>Najważniejsze zapisy</h3>
           <ul className="points prose">
             {analysis.keyPoints.map((point) => (
@@ -558,8 +622,39 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
             Wartość, walutę i stronę aplikacja sprawdza z cytatem z dokumentu. Opis znaczenia pisze
             model AI.
           </p>
+          {analysis.referencesLimited && <p>Indeks dodatkowych wystąpień jest częściowy.</p>}
+          {more.length > 0 && (
+            <details className="extra">
+              <summary>Dodatkowe zapisy kwot w tekście ({more.length})</summary>
+              <p className="tip">
+                Odczyt lokalny. Obejmuje również powtórzenia i kwoty z tabel. Nie sumuj tych
+                wierszy.
+              </p>
+              <ul className="rows">
+                {more.map((r) => (
+                  <li key={r.id}>
+                    <Row
+                      id={r.id}
+                      target={{ kind: 'group', key: r.id + ':0' }}
+                      className="data"
+                      link={link}
+                    >
+                      <b>{r.label}</b>
+                      <span>
+                        {r.sources[0].excerpt}
+                        {r.sources[0].match === 'currencyHeader' && (
+                          <em>Waluta z nagłówka strony, sprawdź kolumnę.</em>
+                        )}
+                      </span>
+                      <small>s. {r.sources[0].page}</small>
+                    </Row>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {amounts.length === 0 ? (
-            <p className="muted">W dokumencie nie znaleziono kwot.</p>
+            <p className="muted">Model nie wskazał kwot.</p>
           ) : (
             <FactRows facts={amounts} name="Kwota" analysis={analysis} link={link} />
           )}
@@ -580,17 +675,37 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
           <h2 id="entities-title">Strony i osoby</h2>
           {link.linked && (
             <p className="tip">
-              Nazwa pokazuje pierwsze miejsce, w którym stoi w tekście dokumentu.
+              Najedź na nazwę, żeby porównać wystąpienia. Inicjał i odmieniona forma nazwiska
+              wymagają sprawdzenia.
             </p>
           )}
           <h3>Organizacje</h3>
           <Chips
             items={analysis.entities.organizations}
+            refs={refs.filter((r) => r.kind === 'organization')}
             empty="Brak organizacji w dokumencie."
             link={link}
           />
           <h3>Osoby</h3>
-          <Chips items={analysis.entities.people} empty="Brak osób w dokumencie." link={link} />
+          <Chips
+            refs={refs.filter((r) => r.kind === 'person')}
+            items={analysis.entities.people}
+            empty="Brak osób w dokumencie."
+            link={link}
+          />
+          {ids.length > 0 && (
+            <>
+              <h3>Numery rejestrowe</h3>
+              <p className="tip">Zapis z dokumentu. Bez sprawdzania w rejestrach.</p>
+              <Chips items={ids.map((r) => r.label)} refs={ids} empty="" link={link} />
+            </>
+          )}
+          {addresses.length > 0 && (
+            <>
+              <h3>Adresy</h3>
+              <Chips items={addresses.map((r) => r.label)} refs={addresses} empty="" link={link} />
+            </>
+          )}
           <h3>Słowa kluczowe</h3>
           <Chips items={analysis.keywords} empty="Brak słów kluczowych." link={link} />
         </section>

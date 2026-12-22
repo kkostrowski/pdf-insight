@@ -15,7 +15,13 @@ import type { Analysis } from '../../shared/schema';
 import { locateText, type PageLayout } from '../lib/locate';
 import { openPdf } from '../lib/pdf';
 import { entriesOf } from '../lib/issues';
-import { buildSpots, marksOnPage, type ReaderView, type Target } from '../lib/targets';
+import {
+  buildSpots,
+  marksOnPage,
+  relatedSpots,
+  type ReaderView,
+  type Target,
+} from '../lib/targets';
 import { PageView } from './PageView';
 import { Reader } from './Reader';
 import { ResultPanel } from './ResultPanel';
@@ -145,9 +151,21 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
   const toView = useCallback(
     (target: Target, current: ReaderView, stamp: number): ReaderView => {
       const base = { ...FIRST_PAGE, aim: stamp };
-      if (target.kind === 'spot') {
+      if (target.kind === 'spot' || target.kind === 'group') {
         const spot = spots.find((entry) => entry.key === target.key);
         if (!spot) return current;
+        if (target.kind === 'group') {
+          const group = [spot, ...relatedSpots(analysis, spots, spot.key)];
+          if (group.some((s) => s.page !== spot.page)) {
+            return {
+              ...base,
+              mode: 'issue',
+              page: spot.page,
+              origin: spot.owner,
+              comparison: { title: spot.label, keys: group.map((s) => s.key) },
+            };
+          }
+        }
         return { ...base, page: spot.page, activeKey: spot.key, origin: spot.owner };
       }
       if (target.kind === 'issue') {
@@ -234,11 +252,15 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
   /** Wskazanie podświetlenia w samym dokumencie. Strona zostaje na miejscu, nie przewijamy jej. */
   const pick = useCallback(
     (key: string, pinIt: boolean) => {
+      window.clearTimeout(hover.current);
       const spot = spots.find((entry) => entry.key === key);
       if (!spot || (pinned && !pinIt)) return;
       const next = (current: ReaderView): ReaderView => ({
         ...current,
         mode: 'page',
+        comparison: undefined,
+        aim: -1,
+        page: spot.page,
         issueId: null,
         activeKey: key,
         origin: spot.owner,
@@ -256,6 +278,21 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
     [go, pinned, spots],
   );
 
+  // Czas na przejście kursorem do odnośnika na marginesie.
+  const leaveMark = useCallback(() => {
+    window.clearTimeout(hover.current);
+    if (pinned) return;
+    hover.current = window.setTimeout(
+      () =>
+        setView((current) =>
+          current.mode === 'page'
+            ? { ...current, activeKey: null, extra: null, origin: null }
+            : current,
+        ),
+      550,
+    );
+  }, [pinned]);
+
   /** Pokazuje wybraną stronę bez wskazanego miejsca (strzałki i lista stron w podglądzie). */
   const showPage = useCallback(
     (page: number) => {
@@ -270,7 +307,7 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
     const previous = trail[trail.length - 1];
     if (!previous) return;
     setTrail(trail.slice(0, -1));
-    setView(previous);
+    setView({ ...previous, aim: ++aim.current });
     setPinned(false);
   }, [trail]);
 
@@ -280,8 +317,11 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
     function onKey(event: globalThis.KeyboardEvent) {
       if (event.key !== 'Escape') return;
       if (beside) setBeside(null);
-      else if (pinned) setPinned(false);
-      else if (view.mode === 'issue') setView({ ...view, mode: 'page', issueId: null });
+      else if (pinned) {
+        setPinned(false);
+        setView((current) => ({ ...current, activeKey: null, extra: null, origin: null }));
+      } else if (view.mode === 'issue')
+        setView({ ...view, mode: 'page', issueId: null, comparison: undefined });
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -321,7 +361,7 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
             linked: file !== null && !failed,
             current: view.origin,
             onPreview: preview,
-            onLeave: leave,
+            onLeave: leaveMark,
             onPin: pin,
           }}
           onRetry={onRetry}
@@ -332,7 +372,7 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
             <div className="backbar">
               <b>Porównanie źródeł · strona {besideSpot.page}</b>
               <button type="button" className="close" onClick={() => setBeside(null)}>
-                <span aria-hidden="true">×</span> Zamknij i wróć do wyników
+                <span aria-hidden="true">×</span> Zamknij porównanie i wróć do wyników
               </button>
             </div>
             <PageView
@@ -380,6 +420,7 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
                   pdf={pdf}
                   analysis={analysis}
                   spots={spots}
+                  layouts={layouts}
                   marks={marks}
                   view={view}
                   pinned={pinned}
@@ -387,10 +428,19 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
                   onUndo={undo}
                   onPage={showPage}
                   onPick={pick}
-                  onLeave={leave}
+                  onLeave={leaveMark}
+                  onHold={leave}
                   onGo={(key) => pin({ kind: 'spot', key })}
                   onBeside={setBeside}
-                  onUnpin={() => setPinned(false)}
+                  onUnpin={() => {
+                    setPinned(false);
+                    setView((current) => ({
+                      ...current,
+                      activeKey: null,
+                      extra: null,
+                      origin: null,
+                    }));
+                  }}
                   onShowResults={() => setShowDocument(false)}
                 />
               </PreviewGuard>

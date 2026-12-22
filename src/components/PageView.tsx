@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { boundsOf, type Box } from '../lib/locate';
+import { marginSlots } from '../lib/margins';
+import { boundsOf, type Box, type PageLayout } from '../lib/locate';
 import type { Mark } from '../lib/targets';
 
 /** Odnośnik na marginesie strony do powiązanego miejsca na innej stronie. */
@@ -8,6 +9,7 @@ export interface Jump {
   key: string;
   page: number;
   tone: Mark['tone'];
+  uncertain?: boolean;
 }
 
 interface Props {
@@ -27,6 +29,10 @@ interface Props {
   jumps: Jump[];
   onPick: (key: string, pin: boolean) => void;
   onLeave: () => void;
+  onHold?: () => void;
+  destination?: boolean;
+  layout?: PageLayout;
+  showLinks?: boolean;
   onGo: (key: string) => void;
   onBeside: (key: string) => void;
 }
@@ -65,6 +71,10 @@ export function PageView({
   jumps,
   onPick,
   onLeave,
+  onHold,
+  destination,
+  layout,
+  showLinks,
   onGo,
   onBeside,
 }: Props) {
@@ -72,9 +82,18 @@ export function PageView({
   const sheet = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(0);
-  // Szerokość marginesu po prawej stronie arkusza, w którym stoją odnośniki do innych stron.
-  // Na telefonie marginesu nie ma: odnośniki leżą wtedy na prawym brzegu samej strony.
-  const [gutter, setGutter] = useState(0);
+  const [visible, setVisible] = useState(!interactive);
+  // Poza sąsiedztwem ekranu zachowujemy miejsce kartki bez płótna.
+  useEffect(() => {
+    const paper = sheet.current;
+    if (!interactive || !paper) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {
+      root: paper.closest('.continuous'),
+      rootMargin: '600px 0px',
+    });
+    observer.observe(paper);
+    return () => observer.disconnect();
+  }, [interactive]);
   const [ratio, setRatio] = useState(A4_RATIO);
   const height = width * ratio;
 
@@ -85,7 +104,6 @@ export function PageView({
     const observer = new ResizeObserver((entries) => {
       const sheetWidth = Math.round(entries[0].contentRect.width);
       setWidth(sheetWidth);
-      setGutter((element.parentElement?.clientWidth ?? sheetWidth) - sheetWidth);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -94,7 +112,7 @@ export function PageView({
   // Rysowanie strony. Krótka zwłoka sprawia, że przy przeciąganiu suwaka albo szybkim
   // przechodzeniu po wierszach nie zaczynamy rysowań, które zaraz byłyby nieaktualne.
   useEffect(() => {
-    if (width === 0) return;
+    if (width === 0 || !visible) return;
     let cancelled = false;
     let task: RenderTask | null = null;
     const timer = window.setTimeout(() => {
@@ -133,7 +151,7 @@ export function PageView({
       window.clearTimeout(timer);
       task?.cancel();
     };
-  }, [pdf, page, width]);
+  }, [pdf, page, width, visible]);
 
   // Po zamknięciu podglądu zwalniamy pamięć płótna.
   useEffect(() => {
@@ -144,7 +162,7 @@ export function PageView({
         element.height = 0;
       }
     };
-  }, [page]);
+  }, [page, visible]);
 
   // Najnowsze podświetlenia trzymamy pod ręką dla przewijania poniżej. Samo najechanie
   // kursorem na podświetlenie zmienia aktywne miejsce, ale nie może przesuwać strony.
@@ -156,23 +174,28 @@ export function PageView({
   // Przewijanie do aktywnego miejsca: po zmianie strony, na żądanie (aim) i po zmianie rozmiaru.
   const aimed = useRef('');
   useLayoutEffect(() => {
-    const element = scroller.current;
     const paper = sheet.current;
+    const element = interactive ? paper?.closest<HTMLElement>('.continuous') : scroller.current;
+    if (interactive && !destination) return;
     if (!element || !paper || width === 0) return;
     const mark = latest.current.marks.find((entry) => entry.key === latest.current.activeKey);
     const bounds = mark ? boundsOf(mark.boxes) : null;
     const request = `${page}|${aim}`;
+    const offset =
+      paper.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
+    if (interactive && aimed.current === request) return;
     if (bounds) {
       element.scrollTop = Math.max(
         0,
-        paper.offsetTop + (bounds[1] / 1000) * height - element.clientHeight * 0.42,
+        offset + (bounds[1] / 1000) * height - element.clientHeight * 0.42,
       );
       element.scrollLeft = Math.max(0, (bounds[0] / 1000) * width - element.clientWidth / 2);
     } else if (aimed.current !== request) {
-      element.scrollTop = 0;
+      element.scrollTop = Math.max(0, offset - 6);
+      element.scrollLeft = 0;
     }
     aimed.current = request;
-  }, [page, aim, width, height]);
+  }, [page, aim, width, height, interactive, destination]);
 
   const active = marks.find((mark) => mark.key === activeKey);
   const bounds = active ? boundsOf(active.boxes) : null;
@@ -180,55 +203,107 @@ export function PageView({
   const from = bounds
     ? { x: (bounds[2] / 1000) * width, y: ((bounds[1] + bounds[3]) / 2000) * height }
     : null;
-  /** Wysokość, na której stoi odnośnik numer "index" na marginesie. */
-  const jumpTop = (index: number) =>
-    from
-      ? Math.max(29, Math.min(height - 30, from.y + (index - (jumps.length - 1) / 2) * 62))
-      : 60 + index * 62;
+  // Preferuj puste miejsce, także poza tekstem bez podświetlenia.
+  const textBoxes =
+    active && layout
+      ? layout.pieces.flatMap((piece) => (piece.box && piece.str.trim() ? [piece.box] : []))
+      : [];
+  const ink = textBoxes.length ? textBoxes : layout?.blocks?.map((block) => block.box);
+  const place = marginSlots(
+    width,
+    height,
+    marks.flatMap((mark) => mark.boxes),
+    from?.y ?? 0,
+    ink,
+  );
+  const links = jumps.map((jump) => ({ jump, slot: place(62, 54) }));
+  const context = active && from ? place(Math.min(252, Math.round(width * 0.62)), 62) : null;
+  /** Rysuje wygiętą linię od aktywnego podświetlenia do etykiety albo odnośnika na marginesie. */
+  function ray(
+    slot: NonNullable<typeof context>,
+    tone: Mark['tone'],
+    key: string,
+    uncertain = false,
+  ) {
+    if (!from || !bounds) return null;
+    const left = slot.left === 6;
+    const x = left ? slot.left + slot.width : slot.left;
+    const y = slot.top + slot.height / 2;
+    const start = left ? (bounds[0] * width) / 1000 : from.x;
+    const bend = start + (left ? -22 : 22);
+    return (
+      <path
+        key={key}
+        className={'tone-' + tone}
+        d={`M${start} ${from.y} C${bend} ${from.y} ${bend} ${y} ${x} ${y}`}
+        stroke="var(--mark)"
+        strokeWidth="1.8"
+        strokeDasharray={uncertain ? '5 4' : undefined}
+        opacity="0.74"
+        fill="none"
+      />
+    );
+  }
 
   return (
     <div
-      className="scroller"
+      className={interactive ? 'page-slot' : 'scroller'}
+      data-page={page}
       ref={scroller}
       role="group"
-      tabIndex={0}
+      tabIndex={interactive ? undefined : 0}
       aria-label={`Strona ${page} dokumentu`}
     >
-      <div className="book" style={{ width: `${zoom}%` }} onMouseLeave={onLeave}>
+      <div
+        className="book"
+        style={{ width: `${zoom}%` }}
+        onMouseLeave={interactive ? onLeave : undefined}
+      >
         <div className="sheet" ref={sheet} style={{ aspectRatio: String(1 / ratio) }}>
-          <canvas key={page} ref={canvas} />
-          {marks.flatMap((mark) => {
-            const hot = mark.key === activeKey || relatedKeys.includes(mark.key);
-            const className = [
-              `hit tone-${mark.tone}`,
-              mark.tone === 'confirmed' || mark.tone === 'possible' ? 'is-risk' : '',
-              hot ? 'is-hot' : '',
-              mark.key === activeKey ? 'is-key' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
-            return mark.boxes.map((box, index) =>
-              interactive ? (
-                <button
-                  type="button"
-                  key={`${mark.key}-${index}`}
-                  className={className}
-                  style={placement(box)}
-                  aria-label={`${mark.label}. Cytat: ${mark.quote}`}
-                  // Jedno miejsce to często kilka prostokątów; klawiaturą wystarczy pierwszy.
-                  tabIndex={index === 0 ? 0 : -1}
-                  onMouseEnter={() => onPick(mark.key, false)}
-                  onFocus={() => onPick(mark.key, false)}
-                  onClick={() => onPick(mark.key, true)}
-                />
-              ) : (
-                <div key={`${mark.key}-${index}`} className={className} style={placement(box)} />
-              ),
-            );
-          })}
+          {visible && <canvas key={page} ref={canvas} />}
+          {visible &&
+            marks.flatMap((mark) => {
+              const hot = mark.key === activeKey || relatedKeys.includes(mark.key);
+              const className = [
+                `hit tone-${mark.tone}`,
+                mark.tone === 'confirmed' || mark.tone === 'possible' ? 'is-risk' : '',
+                mark.uncertain ? 'tentative' : '',
+                hot ? 'is-hot' : '',
+                mark.key === activeKey ? 'is-key' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              return mark.boxes.map((box, index) =>
+                interactive ? (
+                  <button
+                    type="button"
+                    key={`${mark.key}-${index}`}
+                    className={className}
+                    data-key={mark.key}
+                    onMouseLeave={onLeave}
+                    onBlur={onLeave}
+                    style={placement(box)}
+                    aria-label={`${mark.label}. Cytat: ${mark.quote}`}
+                    // Jedno miejsce to często kilka prostokątów; klawiaturą wystarczy pierwszy.
+                    tabIndex={index === 0 ? 0 : -1}
+                    onMouseEnter={() => onPick(mark.key, false)}
+                    onFocus={() => onPick(mark.key, false)}
+                    onClick={() => onPick(mark.key, true)}
+                  />
+                ) : (
+                  <div key={`${mark.key}-${index}`} className={className} style={placement(box)} />
+                ),
+              );
+            })}
         </div>
-        {interactive && (from || jumps.length > 0) && (
-          <div className="rays">
+        {interactive && showLinks && (from || jumps.length > 0) && (
+          <div
+            className="rays"
+            onMouseEnter={onHold}
+            onMouseLeave={onLeave}
+            onFocus={onHold}
+            onBlur={onLeave}
+          >
             {from && active && (
               <svg aria-hidden="true">
                 {marks
@@ -246,51 +321,48 @@ export function PageView({
                         d={`M${from.x} ${from.y} C${side} ${from.y} ${side} ${y} ${x} ${y}`}
                         stroke="var(--mark)"
                         strokeWidth="1.8"
+                        strokeDasharray={mark.uncertain || active.uncertain ? '5 4' : undefined}
                         opacity="0.58"
                         fill="none"
                       />
                     );
                   })}
-                {jumps.map((jump, index) => {
-                  // Linia kończy się na lewej krawędzi odnośnika (odnośnik ma 59 px szerokości).
-                  const targetX = width + gutter - 59;
-                  const targetY = jumpTop(index);
-                  return (
-                    <path
-                      key={jump.key}
-                      className={`tone-${jump.tone}`}
-                      d={`M${from.x} ${from.y} C${from.x + 36} ${from.y} ${targetX - 55} ${targetY} ${targetX} ${targetY}`}
-                      stroke="var(--mark)"
-                      strokeWidth="1.8"
-                      opacity="0.58"
-                      fill="none"
-                    />
-                  );
-                })}
+                {links.map(
+                  ({ jump, slot }) => slot && ray(slot, jump.tone, jump.key, jump.uncertain),
+                )}
+                {context && ray(context, active.tone, 'context', active.uncertain)}
               </svg>
             )}
-            {jumps.map((jump, index) => (
+            {active && context && (
               <div
-                key={jump.key}
-                className={`jump tone-${jump.tone}`}
-                style={{ top: jumpTop(index) - 26 }}
+                className={'context-label tone-' + active.tone}
+                style={context}
+                title={active.label}
               >
-                <button
-                  type="button"
-                  title={`Przejdź do strony ${jump.page}`}
-                  onClick={() => onGo(jump.key)}
-                >
-                  s. {jump.page} ↗
-                </button>
-                <button
-                  type="button"
-                  title={`Otwórz stronę ${jump.page} obok`}
-                  onClick={() => onBeside(jump.key)}
-                >
-                  Obok ⧉
-                </button>
+                <span>{active.label}</span>
               </div>
-            ))}
+            )}
+            {links.map(
+              ({ jump, slot }) =>
+                slot && (
+                  <div key={jump.key} className={'jump tone-' + jump.tone} style={slot}>
+                    <button
+                      type="button"
+                      title={`Przejdź do strony ${jump.page}`}
+                      onClick={() => onGo(jump.key)}
+                    >
+                      s. {jump.page} ↗
+                    </button>
+                    <button
+                      type="button"
+                      title={`Otwórz stronę ${jump.page} obok`}
+                      onClick={() => onBeside(jump.key)}
+                    >
+                      Obok ⧉
+                    </button>
+                  </div>
+                ),
+            )}
           </div>
         )}
       </div>

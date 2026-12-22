@@ -1,4 +1,5 @@
 import type { Analysis } from '../../shared/schema';
+import { hasNumber } from './verify';
 import { formatAmount, formatDate } from './format';
 import { entriesOf, groupIssues, issueTitle, type Entry } from './issues';
 import { locateQuote, type Box, type PageLayout } from './locate';
@@ -23,6 +24,8 @@ export interface Spot {
   tone: Tone;
   /** Krótki opis pokazywany pod podglądem dokumentu. */
   label: string;
+  occurrence?: number;
+  uncertain?: boolean;
 }
 
 /** Miejsce razem z prostokątami do podświetlenia na stronie. */
@@ -70,7 +73,28 @@ export function buildSpots(analysis: Analysis): Spot[] {
         label: issueTitle(item),
       })),
     );
-  return [...facts, ...sources];
+  const refs = (analysis.references ?? []).flatMap((ref) =>
+    ref.sources.map((s, i) => ({
+      key: ref.id + ':' + i,
+      owner: ref.id,
+      page: s.page,
+      quote: s.quote,
+      occurrence: s.occurrence,
+      tone: ref.kind === 'amount' ? ('fact' as const) : ('relation' as const),
+      uncertain: s.match !== 'literal',
+      label:
+        ref.label +
+        (s.match === 'initial'
+          ? ' · inicjał, możliwa zgodność'
+          : s.match === 'variant'
+            ? ' · możliwa forma odmieniona'
+            : s.match === 'currencyHeader'
+              ? ' · waluta z nagłówka'
+              : '') +
+        (s.excerpt ? ' · ' + s.excerpt : ''),
+    })),
+  );
+  return [...refs, ...facts, ...sources];
 }
 
 /**
@@ -81,14 +105,62 @@ export function buildSpots(analysis: Analysis): Spot[] {
 export function relatedSpots(analysis: Analysis, spots: Spot[], key: string): Spot[] {
   const spot = spots.find((entry) => entry.key === key);
   if (!spot) return [];
+  const ref = analysis.references?.find((item) => item.id === spot.owner);
+  if (ref && ref.kind !== 'amount')
+    return spots.filter((s) => s.owner === spot.owner && s.key !== key);
   const owners =
     spot.tone === 'fact'
       ? entriesOf(analysis)
           .filter((item) => item.related.includes(key))
           .map((item) => item.id)
       : [spot.owner];
+  // Łączymy pary przez wspólny potwierdzony fakt. Sama równość liczb nie wystarcza.
+  const anchors = new Set([key]);
+  for (const link of analysis.amountLinks ?? [])
+    if (link.kind === 'stage' && link.ids.includes(spot.owner))
+      for (const id of link.ids) anchors.add(id);
+  const bridges = analysis.amounts.filter(
+    (f) =>
+      f.verified &&
+      (anchors.has(f.id) ||
+        analysis.relations.some(
+          (r) =>
+            r.id === spot.owner &&
+            r.related.includes(f.id) &&
+            r.sources.every((s) => hasNumber(s.quote, f.value)),
+        )),
+  );
+  const linked = new Set([spot.owner]);
+  for (const amount of bridges) {
+    const same = analysis.relations.filter((r) =>
+      r.sources.every((s) => hasNumber(s.quote, amount.value)),
+    );
+    const known = new Set([amount.id]);
+    for (const pair of same.filter((pair) => pair.related.includes(amount.id)))
+      for (const id of pair.related) {
+        if (
+          analysis.amounts.some(
+            (f) =>
+              f.id === id &&
+              f.verified &&
+              f.value === amount.value &&
+              f.currency === amount.currency,
+          )
+        )
+          known.add(id);
+      }
+    for (const id of known) linked.add(id);
+    for (const pair of same) if (pair.related.some((id) => known.has(id))) owners.push(pair.id);
+  }
+  const extra = new Set(
+    analysis.amountLinks
+      ?.filter((link) => link.ids.some((id) => linked.has(id)))
+      .flatMap((link) => link.ids),
+  );
   return spots.filter(
-    (entry) => entry.key !== key && entry.tone !== 'fact' && owners.includes(entry.owner),
+    (entry) =>
+      entry.key !== key &&
+      ((entry.tone !== 'fact' && owners.includes(entry.owner)) || extra.has(entry.owner)),
   );
 }
 
@@ -107,7 +179,7 @@ export function marksOnPage(spots: Spot[], layouts: PageLayout[], page: number):
   return spots
     .filter((spot) => spot.page === page)
     .flatMap((spot) => {
-      const found = locateQuote(layout, spot.quote);
+      const found = locateQuote(layout, spot.quote, spot.occurrence);
       return found ? [{ ...spot, ...found }] : [];
     });
 }
@@ -119,6 +191,7 @@ export function marksOnPage(spots: Spot[], layouts: PageLayout[], page: number):
  */
 export interface ReaderView {
   mode: 'page' | 'issue';
+  comparison?: { title: string; keys: string[] };
   page: number;
   activeKey: string | null;
   issueId: string | null;
@@ -134,6 +207,7 @@ export interface ReaderView {
 
 /** To, co użytkownik może wskazać po lewej stronie, żeby zobaczyć to w dokumencie. */
 export type Target =
+  | { kind: 'group'; key: string }
   | { kind: 'spot'; key: string }
   | { kind: 'issue'; id: string }
   | { kind: 'page'; page: number; note: string; origin: string }

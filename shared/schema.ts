@@ -334,6 +334,35 @@ export const RESULT_KINDS = [...DISCREPANCY_KINDS, 'deadline'] as const;
  * Pola dodane później mają wartość domyślną, żeby dało się otworzyć starsze wyniki z historii.
  */
 export const AnalysisSchema = z.object({
+  // Lokalny indeks widocznych wzmianek. Opcjonalny dla starszych zapisów historii.
+  references: z
+    .array(
+      z.object({
+        id: text,
+        kind: z.enum(['person', 'organization', 'NIP', 'KRS', 'REGON', 'address', 'amount']),
+        label: text,
+        sources: z
+          .array(
+            z.object({
+              page: pageNumber,
+              quote: text,
+              occurrence: z.number().int().nonnegative(),
+              match: z.enum(['literal', 'variant', 'initial', 'currencyHeader']),
+              excerpt: text.optional(),
+            }),
+          )
+          .min(1),
+        value: z.number().optional(),
+        currency: currency.optional(),
+      }),
+    )
+    .optional(),
+  referencesLimited: z.boolean().optional(),
+  amountLinks: z
+    .array(
+      z.object({ kind: z.enum(['stage', 'netVatGross']), ids: z.array(text).min(2), label: text }),
+    )
+    .optional(),
   document: z.object({
     fileName: text,
     pages: pageNumber,

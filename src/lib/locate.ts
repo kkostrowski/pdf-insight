@@ -125,11 +125,15 @@ function boxesOf(
  * null oznacza, że miejsca nie da się wskazać. Podgląd pokazuje wtedy samą stronę i cytat,
  * bez zgadywanego prostokąta.
  */
-export function locateQuote(layout: PageLayout | undefined, quote: string): Located | null {
+export function locateQuote(
+  layout: PageLayout | undefined,
+  quote: string,
+  occurrence = 0,
+): Located | null {
   if (!layout || !quote.trim()) return null;
   const pieces = layout.pieces.filter((piece) => !piece.invisible);
   const map = textWithOwners(pieces);
-  const match = findQuotes(map.text, quote)[0];
+  const match = findQuotes(map.text, quote)[occurrence];
   if (match) {
     const spans = match.parts ?? [match];
     const boxes = spans.flatMap((span) => joinBoxes(boxesOf(pieces, map, span.start, span.end)));
@@ -139,6 +143,14 @@ export function locateQuote(layout: PageLayout | undefined, quote: string): Loca
   const area = (block: OcrBlock) => (block.box[2] - block.box[0]) * (block.box[3] - block.box[1]);
   const holders = (layout.blocks ?? []).filter((block) => findQuotes(block.text, quote).length > 0);
   if (holders.length === 0) return null;
+  if (occurrence > 0) {
+    let index = occurrence;
+    for (const block of holders) {
+      index -= findQuotes(block.text, quote).length;
+      if (index < 0) return { boxes: [block.box], precision: 'block' };
+    }
+    return null;
+  }
   const smallest = holders.reduce((best, block) => (area(block) < area(best) ? block : best));
   return { boxes: [smallest.box], precision: 'block' };
 }
