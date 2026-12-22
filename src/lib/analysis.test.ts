@@ -616,12 +616,50 @@ describe('buildAnalysis: rozbieżności w treści', () => {
     ).toContain(': 2.');
   });
 
+  it('tę samą parę miejsc wskazaną dwa razy innymi cytatami pokazuje raz', () => {
+    const analysis = build({
+      discrepancies: [
+        conflict,
+        {
+          ...conflict,
+          description: 'Ta sama różnica opisana drugi raz.',
+          sources: [
+            { page: 1, quote: '148 200,00 zł netto' },
+            { page: 2, quote: 'stanowisk: 12' },
+          ],
+        },
+      ],
+    });
+    expect(analysis.discrepancies).toHaveLength(1);
+    expect(analysis.discrepancies[0].description).toBe('Dwie różne liczby stanowisk.');
+    // Powtórzenie nie jest pozycją odrzuconą: nie trafia do uwagi o niepotwierdzonych.
+    expect(types(analysis)).not.toContain('omitted_discrepancies');
+  });
+
   it('zachowuje w wyniku wszystkie potwierdzone rozbieżności, także ponad osiem', () => {
+    const doc = [
+      pageWith(
+        1,
+        Array.from({ length: 9 }, (_, index) => `Pakiet ${index + 1}: 1${index}0 sztuk.`).join(
+          '\n',
+        ),
+      ),
+      pageWith(
+        2,
+        Array.from({ length: 9 }, (_, index) => `Pakiet ${index + 1}: 2${index}0 sztuk.`).join(
+          '\n',
+        ),
+      ),
+    ];
     const many = Array.from({ length: 9 }, (_, index) => ({
       ...conflict,
       description: `Różnica numer ${index + 1}.`,
+      sources: [
+        { page: 1, quote: `Pakiet ${index + 1}: 1${index}0 sztuk` },
+        { page: 2, quote: `Pakiet ${index + 1}: 2${index}0 sztuk` },
+      ],
     }));
-    const analysis = build({ discrepancies: many });
+    const analysis = build({ discrepancies: many }, doc);
     expect(analysis.discrepancies).toHaveLength(9);
     expect(analysis.discrepancies.map((item) => item.id)).toEqual(
       many.map((_, index) => `r${index + 1}`),

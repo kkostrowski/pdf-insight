@@ -468,11 +468,13 @@ export function buildAnalysis(input: BuildInput): Analysis {
     if (item.kind === 'conflict' && otherBasis) return [];
     return [{ ...item, subject: item.subject?.trim() || null, sources, calculation: null }];
   });
-  // Tę samą parę mogły wskazać oba pytania: zostaje wersja z wyliczeniem terminu.
+  // Tę samą parę miejsc mogły wskazać oba pytania (zostaje wersja z wyliczeniem terminu)
+  // albo model wypisał ją dwa razy, innymi cytatami z tych samych zdań (zostaje pierwsza).
+  // Bez tego jedna różnica liczyłaby się w wyniku podwójnie.
   const notRepeated = confirmed.filter(
-    (item) =>
-      !deadlineItems.some((deadline) =>
-        item.sources.every((spot) => deadline.sources.some((other) => overlaps(spot, other))),
+    (item, index) =>
+      ![...deadlineItems, ...confirmed.slice(0, index)].some((earlier) =>
+        item.sources.every((spot) => earlier.sources.some((other) => overlaps(spot, other))),
       ),
   );
   const facts = [...amountRows, ...dateRows].flatMap(({ item, place }) =>
