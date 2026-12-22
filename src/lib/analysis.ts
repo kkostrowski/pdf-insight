@@ -451,6 +451,58 @@ export function buildAnalysis(input: BuildInput): Analysis {
       calculation: item.calculation,
     }));
 
+  // Zwykłe powiązania: pary, o których model napisał, że mówią to samo o tej samej sprawie.
+  // Do wyniku wchodzi tylko para, która przeszła wszystkie kontrole aplikacji:
+  //  - oba cytaty stoją w dokumencie, w dwóch różnych miejscach,
+  //  - oba podają tę samą wartość: wspólną kwotę albo dużą liczbę (nie sam rok czy numer
+  //    punktu) albo tę samą pełną datę; samo podobieństwo słów nie wystarcza,
+  //  - żaden cytat nie podaje innej pełnej daty niż drugi (inny okres to inna sprawa),
+  //  - nie stoją na różnych podstawach (netto i brutto to dwie różne kwoty),
+  //  - para nie jest już pokazana jako rozbieżność.
+  // Sama zgodność kwot też nie wystarcza: bez oceny modelu, że to ta sama sprawa, i bez
+  // nazwanego przedmiotu powiązanie w ogóle nie powstaje.
+  const relations = (response.relations ?? [])
+    .flatMap((item) => {
+      const [first, second] = item.sources.flatMap((source) => {
+        const place = locate(source.quote, source.page);
+        return place ? [place] : [];
+      });
+      const sources = first && second ? apart(first, second) : null;
+      if (!sources) return [];
+      const firstDates = dateCandidates(first.quote, monthFirst);
+      const secondDates = dateCandidates(second.quote, monthFirst);
+      const sameDate = [...firstDates].some((date) => secondDates.has(date));
+      const otherPeriod = firstDates.size > 0 && secondDates.size > 0 && !sameDate;
+      const sameNumber = [...numberCandidates(withoutDates(first.quote))].some(
+        (value) => isNotable(value, first.quote) && hasNumber(withoutDates(second.quote), value),
+      );
+      if (otherPeriod || !(sameNumber || sameDate)) return [];
+      if (basisClash(first.quote, second.quote) !== null) return [];
+      return [{ subject: item.subject.trim(), sources }];
+    })
+    .filter(
+      (item, index, list) =>
+        // Ta sama para miejsc tylko raz i nigdy obok rozbieżności o tych samych miejscach.
+        list.findIndex((other) =>
+          item.sources.every((spot) => other.sources.some((taken) => overlaps(spot, taken))),
+        ) === index &&
+        !discrepancies.some((known) =>
+          item.sources.every((spot) =>
+            known.sources.some(
+              (source) => source.page === spot.page && sameWording(source.quote, spot.quote),
+            ),
+          ),
+        ),
+    )
+    .map((item, index) => ({
+      id: `p${index + 1}`,
+      subject: item.subject,
+      sources: item.sources.map(({ page, quote }) => ({ page, quote })),
+      related: facts
+        .filter((fact) => item.sources.some((spot) => overlaps(spot, fact)))
+        .map((fact) => fact.id),
+    }));
+
   // Zakres kontroli spójności. Starszy serwer nie przysyła pola "consistency": wtedy wiemy
   // tylko, czy lista rozbieżności w ogóle przyszła.
   const asked = response.consistency ?? {
@@ -555,8 +607,9 @@ export function buildAnalysis(input: BuildInput): Analysis {
     dates,
     keywords: response.keywords,
     discrepancies,
+    relations,
     meta: {
-      schemaVersion: '1.3',
+      schemaVersion: '1.4',
       analyzedAt: new Date().toISOString(),
       model: input.model,
       durationMs: Math.round(input.durationMs),

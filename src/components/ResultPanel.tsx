@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Analysis, Discrepancy } from '../../shared/schema';
+import type { Analysis } from '../../shared/schema';
 import {
   downloadJson,
   formatAmount,
@@ -8,8 +8,15 @@ import {
   plural,
   toJsonText,
 } from '../lib/format';
-import { groupIssues, issuePages, issueTitle, KIND_LABELS } from '../lib/issues';
-import { pageRanges, readingScope } from '../lib/scope';
+import {
+  entriesOf,
+  groupIssues,
+  issuePages,
+  issueTitle,
+  KIND_LABELS,
+  type Entry,
+} from '../lib/issues';
+import { checkScopeNote, pageRanges, readingScope } from '../lib/scope';
 import { issuesOf, toneOf, type Target, type Tone } from '../lib/targets';
 
 /** Połączenie lewego panelu z podglądem dokumentu: co jest wskazane i jak wskazać coś innego. */
@@ -46,6 +53,21 @@ const SECTIONS = [
 ] as const;
 
 /** Opis pewności pozycji słowami, żeby kolor nie był jedyną informacją. */
+/** Zapisuje milisekundy jako sekundy z jednym miejscem po przecinku, np. "7,4 s". */
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
+}
+
+/** Polskie nazwy pytań do modelu, pokazywane przy pomiarze czasu. */
+const QUESTION_LABELS: Record<string, string> = {
+  description: 'opis',
+  numbers: 'kwoty i daty',
+  checks: 'spójność',
+  deadlines: 'terminy',
+  language: 'poprawka języka',
+  overview: 'podsumowanie całości',
+};
+
 const TONE_NOTES: Record<Tone, string> = {
   confirmed: 'Różnica wyliczona przez aplikację',
   possible: 'Możliwa niezgodność wskazana przez model AI',
@@ -92,7 +114,7 @@ function Row({
 }
 
 /** Jedna pozycja listy rozbieżności albo powiązań: tytuł, opis, wyliczenie i cytaty źródeł. */
-function IssueItem({ item, tone, link }: { item: Discrepancy; tone: Tone; link: SourceLink }) {
+function IssueItem({ item, tone, link }: { item: Entry; tone: Tone; link: SourceLink }) {
   const pages = issuePages(item);
   return (
     <li className={`tone-${tone}`}>
@@ -238,7 +260,8 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
 
   const json = toJsonText(analysis);
   const scope = readingScope(analysis);
-  const groups = groupIssues(analysis.discrepancies);
+  const groups = groupIssues(entriesOf(analysis));
+  const scopeNote = checkScopeNote(analysis);
   const warnings = findings.filter((finding) => finding.severity === 'warning');
   const notes = findings.filter((finding) => finding.severity === 'info');
   const confirmed = groups.alarms.filter((item) => item.certainty === 'confirmed').length;
@@ -482,6 +505,11 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
           ) : (
             <p className="issues-toggle is-calm">{calmLine()}</p>
           )}
+          {scopeNote && (
+            <p className="scope-note" role="note">
+              <b>Zakres kontroli rozbieżności:</b> {scopeNote}
+            </p>
+          )}
         </section>
         {groups.alarms.length > 0 && (
           <p className="tip">
@@ -511,7 +539,8 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
             </h2>
             <p className="tip">
               Miejsca, w których dokument sam zmienia albo doprecyzowuje wcześniejszy zapis (np.
-              aneks). To nie są błędy i nie liczą się do rozbieżności.
+              aneks), oraz te same zapisy podane w dwóch miejscach. To nie są błędy i nie liczą się
+              do rozbieżności.
             </p>
             <ul className="issue-list relations">
               {groups.relations.map((item) => (
@@ -595,8 +624,12 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
                   ` Pominięto ${plural(check.pairsIncomplete, 'parę', 'pary', 'par')} bez cytatu.`}
                 {check.rejected > 0 &&
                   ` Odrzucono ${plural(check.rejected, 'pozycję', 'pozycje', 'pozycji')} z cytatem, którego nie ma w dokumencie.`}
+                {check.status === 'completed' &&
+                  ' Oba pytania kontrolne dostały cały odczytany tekst dokumentu z numerami stron.'}
                 {check.status === 'partial' &&
-                  ' Kontrola była częściowa: długi dokument jest sprawdzany fragmentami, więc zapisy z odległych części nie zostały ze sobą porównane, albo część pytań pozostała bez odpowiedzi.'}
+                  (check.parts > 1
+                    ? ` Kontrola była częściowa: tekst nie mieści się w jednym pytaniu, więc dokument sprawdzano w ${check.parts} fragmentach i zapisy z różnych fragmentów nie zostały ze sobą porównane.`
+                    : ' Kontrola była częściowa: odpowiedź przyszła tylko na jedno z dwóch pytań kontrolnych.')}
                 {check.status === 'timeout' && ' Model nie zdążył odpowiedzieć na część pytań.'}
                 {check.status === 'skipped' && ' Kontroli nie udało się przeprowadzić.'}
               </p>
@@ -608,9 +641,32 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
               <p>{finding.description}</p>
             </details>
           ))}
+          {meta.timings && (
+            <details>
+              <summary>Czas etapów analizy</summary>
+              <p>
+                Odczyt tekstu z pliku: {seconds(meta.timings.read)}. Rysowanie stron:{' '}
+                {seconds(meta.timings.render)}. Odczyt obrazu stron (OCR, w tle podczas rysowania):{' '}
+                {seconds(meta.timings.ocr)}
+                {meta.timings.ocrService !== undefined &&
+                  `, w tym najdłuższa paczka w usłudze ${seconds(meta.timings.ocrService)} i najdłuższe czekanie w kolejce ${seconds(meta.timings.ocrQueue ?? 0)}`}
+                . Analiza AI: {seconds(meta.timings.analysis)}
+                {meta.timings.questions &&
+                  meta.timings.questions.length > 0 &&
+                  ` (pytania: ${meta.timings.questions
+                    .map(
+                      (entry) =>
+                        `${QUESTION_LABELS[entry.question] ?? entry.question} ${seconds(entry.ms)}`,
+                    )
+                    .join(', ')})`}
+                . Kontrola wyniku: {seconds(meta.timings.verify)}. Etapy częściowo się nakładają,
+                więc ich suma bywa większa niż czas całości.
+              </p>
+            </details>
+          )}
           <p className="tip">
-            Model: {meta.model} · czas od wyboru pliku do wyniku:{' '}
-            {(meta.durationMs / 1000).toFixed(1).replace('.', ',')} s
+            Model: {meta.model} · czas od wyboru pliku do sprawdzonego wyniku:{' '}
+            {seconds(meta.durationMs)}
           </p>
         </section>
 

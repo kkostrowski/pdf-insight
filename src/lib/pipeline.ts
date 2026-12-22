@@ -121,8 +121,9 @@ export async function runAnalysis(
       ocr: Math.round(ocrTiming.total),
       analysis: Math.round(analysisDone - analysisStarted),
       verify: Math.round(finished - analysisDone),
-      ocrQueue: Math.round(ocrTiming.queue),
-      ocrService: Math.round(ocrTiming.service),
+      // Pomiar z serwera jest tylko wtedy, gdy serwer go przysłał (starsza wersja nie przysyła).
+      ocrQueue: ocrTiming.measured ? Math.round(ocrTiming.queue) : undefined,
+      ocrService: ocrTiming.measured ? Math.round(ocrTiming.service) : undefined,
       questions,
     };
     const layouts = natives.map((native) => {

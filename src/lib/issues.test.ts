@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Discrepancy } from '../../shared/schema';
-import { certaintyOf, groupIssues, issuePages, issueTitle } from './issues';
+import { AnalysisSchema, type Discrepancy } from '../../shared/schema';
+import { certaintyOf, entriesOf, groupIssues, issuePages, issueTitle } from './issues';
 
 /** Pozycja listy rozbieżności z domyślnymi polami; "over" nadpisuje wybrane. */
 const item = (over: Partial<Discrepancy>): Discrepancy => ({
@@ -92,5 +92,68 @@ describe('opisy pozycji', () => {
       { page: 8, quote: 'c' },
     ];
     expect(issuePages(item({ sources }))).toEqual([1, 8]);
+  });
+});
+
+describe('entriesOf: rozbieżności i zwykłe powiązania jedną listą', () => {
+  const analysis = AnalysisSchema.parse({
+    document: {
+      fileName: 'a.pdf',
+      pages: 4,
+      language: 'pl',
+      type: 'inne',
+      title: null,
+      date: null,
+    },
+    summary: 'Opis.',
+    keyPoints: ['a', 'b', 'c'],
+    entities: { organizations: [], people: [] },
+    amounts: [],
+    dates: [],
+    keywords: [],
+    discrepancies: [item({ id: 'r1', kind: 'conflict', certainty: 'possible' })],
+    relations: [
+      {
+        id: 'p1',
+        subject: 'opłata roczna',
+        sources: [
+          { page: 2, quote: 'opłata roczna 300 zł' },
+          { page: 4, quote: 'rocznie 300 zł' },
+        ],
+        related: ['a2'],
+      },
+    ],
+    meta: {
+      schemaVersion: '1.4',
+      analyzedAt: '2026-01-01T00:00:00.000Z',
+      model: 'm',
+      durationMs: 1,
+      mode: 'full',
+      pagesFromImage: [],
+      pagesCompared: [1, 2, 3, 4],
+      pagesNotCompared: [],
+      pagesUnreadable: [],
+    },
+    findings: [],
+  });
+
+  it('powiązanie dostaje postać pozycji listy, z własnym rodzajem i bez pewności', () => {
+    const entries = entriesOf(analysis);
+    expect(entries.map((entry) => entry.id)).toEqual(['r1', 'p1']);
+    expect(entries[1]).toMatchObject({ kind: 'same', certainty: null, status: 'information' });
+    expect(issueTitle(entries[1])).toBe('opłata roczna');
+    expect(issuePages(entries[1])).toEqual([2, 4]);
+  });
+
+  it('powiązanie nigdy nie wchodzi do licznika rozbieżności', () => {
+    const groups = groupIssues(entriesOf(analysis));
+    expect(groups.alarms.map((entry) => entry.id)).toEqual(['r1']);
+    expect(groups.relations.map((entry) => entry.id)).toEqual(['p1']);
+    expect(certaintyOf('same', false)).toBeNull();
+  });
+
+  it('wynik z historii bez pola "relations" ma pustą listę powiązań', () => {
+    const old = AnalysisSchema.parse({ ...analysis, relations: undefined });
+    expect(entriesOf(old).map((entry) => entry.id)).toEqual(['r1']);
   });
 });

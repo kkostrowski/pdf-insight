@@ -14,6 +14,7 @@ import {
 import type { Analysis } from '../../shared/schema';
 import { locateText, type PageLayout } from '../lib/locate';
 import { openPdf } from '../lib/pdf';
+import { entriesOf } from '../lib/issues';
 import { buildSpots, marksOnPage, type ReaderView, type Target } from '../lib/targets';
 import { PageView } from './PageView';
 import { Reader } from './Reader';
@@ -150,7 +151,7 @@ export function ResultView({ analysis, file, layouts, onRetry }: Props) {
         return { ...base, page: spot.page, activeKey: spot.key, origin: spot.owner };
       }
       if (target.kind === 'issue') {
-        const item = analysis.discrepancies.find((entry) => entry.id === target.id);
+        const item = entriesOf(analysis).find((entry) => entry.id === target.id);
         if (!item) return current;
         return {
           ...base,

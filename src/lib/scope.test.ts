@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AnalysisSchema, type Analysis } from '../../shared/schema';
 import { plural } from './format';
-import { pageRanges, readingScope } from './scope';
+import { checkScopeNote, pageRanges, readingScope } from './scope';
 
 /** Buduje poprawny wynik z podanymi stronami; reszta pól jest najkrótsza z możliwych. */
 function analysisWith(pages: number, meta: Partial<Analysis['meta']>): Analysis {
@@ -98,5 +98,48 @@ describe('plural', () => {
     expect(plural(12, 'strona', 'strony', 'stron')).toBe('12 stron');
     expect(plural(22, 'strona', 'strony', 'stron')).toBe('22 strony');
     expect(plural(5, 'strona', 'strony', 'stron')).toBe('5 stron');
+  });
+});
+
+describe('checkScopeNote: czego nie objęła kontrola rozbieżności', () => {
+  const check = (status: 'completed' | 'partial', parts: number) => ({
+    status,
+    parts,
+    pairsCompared: 4,
+    pairsIncomplete: 0,
+    deadlinesCompared: 1,
+    rejected: 0,
+  });
+
+  it('pełna kontrola całego odczytanego tekstu nie potrzebuje dopisku', () => {
+    expect(checkScopeNote(analysisWith(3, { consistencyCheck: check('completed', 1) }))).toBeNull();
+  });
+
+  it('mówi o fragmentach, gdy tekst nie zmieścił się w jednym pytaniu', () => {
+    const note = checkScopeNote(analysisWith(200, { consistencyCheck: check('partial', 4) }));
+    expect(note).toContain('w 4 fragmentach');
+  });
+
+  it('mówi o brakującej odpowiedzi, gdy część pytań zawiodła', () => {
+    const note = checkScopeNote(analysisWith(3, { consistencyCheck: check('partial', 1) }));
+    expect(note).toContain('tylko na jedno z dwóch pytań');
+  });
+
+  it('wymienia strony z nieodczytaną treścią także przy pełnej kontroli reszty', () => {
+    const note = checkScopeNote(
+      analysisWith(9, { consistencyCheck: check('completed', 1), pagesUnreadable: [4, 5, 8] }),
+    );
+    expect(note).toBe('Poza kontrolą zostały strony 4–5, 8, bo nie udało się odczytać ich treści.');
+  });
+
+  it('to osobna sprawa niż porównanie stron z obrazem', () => {
+    // Każda strona porównana z obrazem, a kontrola spójności i tak tylko częściowa.
+    const analysis = analysisWith(2, {
+      pagesCompared: [1, 2],
+      mode: 'full',
+      consistencyCheck: check('partial', 3),
+    });
+    expect(readingScope(analysis).complete).toBe(true);
+    expect(checkScopeNote(analysis)).not.toBeNull();
   });
 });

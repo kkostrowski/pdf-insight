@@ -56,3 +56,31 @@ export function readingScope(analysis: Analysis): ReadingScope {
     complete: compared.length + blank.length === analysis.document.pages,
   };
 }
+
+/**
+ * Krótki opis tego, czego kontrola rozbieżności NIE objęła. Pokazywany tuż przy liczniku
+ * rozbieżności, żeby pusta albo krótka lista nie wyglądała na pełne sprawdzenie.
+ * Zwraca null, gdy oba pytania kontrolne dostały cały tekst i żadna strona z treścią nie
+ * została poza analizą. To osobna sprawa niż porównanie stron z obrazem (readingScope):
+ * strona może być porównana z obrazem, a i tak leżeć w fragmencie sprawdzanym osobno.
+ */
+export function checkScopeNote(analysis: Analysis): string | null {
+  const check = analysis.meta.consistencyCheck;
+  const parts: string[] = [];
+  if (check?.status === 'partial') {
+    parts.push(
+      check.parts > 1
+        ? `dokument sprawdzano osobno w ${check.parts} fragmentach, więc zapisy z różnych fragmentów nie zostały ze sobą porównane`
+        : 'odpowiedź przyszła tylko na jedno z dwóch pytań kontrolnych',
+    );
+  }
+  const unreadable = analysis.meta.pagesUnreadable;
+  if (unreadable.length > 0) {
+    parts.push(
+      `poza kontrolą ${unreadable.length === 1 ? 'została strona' : 'zostały strony'} ${pageRanges(unreadable)}, bo nie udało się odczytać ich treści`,
+    );
+  }
+  if (parts.length === 0) return null;
+  const text = parts.join('; ');
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}

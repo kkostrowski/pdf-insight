@@ -108,6 +108,6 @@ describe('createOcrPacks', () => {
     packs.add(image(1));
     packs.add(image(2));
     const { timing } = await packs.finish();
-    expect(timing).toMatchObject({ queue: 20, service: 502 });
+    expect(timing).toMatchObject({ queue: 20, service: 502, measured: true });
   });
 });

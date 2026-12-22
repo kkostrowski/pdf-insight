@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AnalysisSchema } from '../../shared/schema';
 import type { PageLayout } from './locate';
-import { buildSpots, issuesOf, marksOnPage, relatedSpots } from './targets';
+import { buildSpots, issuesOf, marksOnPage, relatedSpots, toneOf } from './targets';
 import type { NativePiece } from './types';
 
 /** Dowód przy każdej pozycji: skąd pochodzi i czy jest potwierdzona. */
@@ -129,6 +129,57 @@ describe('relatedSpots: powiązania tylko z wyniku analizy', () => {
     expect(issuesOf(analysis, 'd4').map((item) => item.id)).toEqual(['r1']);
     expect(issuesOf(analysis, 'a1')).toEqual([]);
     expect(issuesOf(analysis, '')).toEqual([]);
+  });
+});
+
+describe('zwykłe powiązania: ten sam zapis w dwóch miejscach', () => {
+  // Kwota a1 ze strony 1 jest powtórzona na stronie 3; druga pozycja nie ma żadnej kwoty na liście.
+  const linked = AnalysisSchema.parse({
+    ...analysis,
+    relations: [
+      {
+        id: 'p1',
+        subject: 'opłata za etap pierwszy',
+        sources: [
+          { page: 1, quote: 'Etap pierwszy ... 5 000,00 zł' },
+          { page: 3, quote: 'etap pierwszy: 5 000,00 zł' },
+        ],
+        related: ['a1'],
+      },
+      {
+        id: 'p2',
+        subject: 'liczba licencji',
+        sources: [
+          { page: 1, quote: 'obejmuje 2 400 licencji' },
+          { page: 2, quote: 'łącznie 2 400 licencji' },
+        ],
+        related: [],
+      },
+    ],
+  });
+  const spots = buildSpots(linked);
+  const keys = (key: string) => relatedSpots(linked, spots, key).map((spot) => spot.key);
+
+  it('kwota prowadzi do obu miejsc powiązania, a każde z nich do drugiego', () => {
+    expect(keys('a1')).toEqual(['p1:0', 'p1:1']);
+    expect(keys('p1:0')).toEqual(['p1:1']);
+    expect(keys('p1:1')).toEqual(['p1:0']);
+  });
+
+  it('druga kwota o tej samej wartości nadal nie ma powiązań', () => {
+    expect(keys('a2')).toEqual([]);
+  });
+
+  it('powiązanie bez żadnej kwoty na liście też ma swoje miejsca w dokumencie', () => {
+    expect(spots.filter((spot) => spot.owner === 'p2').map((spot) => spot.page)).toEqual([1, 2]);
+    expect(keys('p2:0')).toEqual(['p2:1']);
+  });
+
+  it('jest pokazywane jako powiązanie, nigdy jako alarm', () => {
+    const [entry] = issuesOf(linked, 'a1');
+    expect(entry).toMatchObject({ id: 'p1', kind: 'same', certainty: null });
+    expect(toneOf(entry, linked)).toBe('relation');
+    expect(spots.find((spot) => spot.key === 'p1:0')?.tone).toBe('relation');
   });
 });
 

@@ -1575,3 +1575,13 @@ button.chip:hover,
     transition: none !important;
   }
 }
+
+/* Zakres kontroli rozbieżności: stoi tuż pod licznikiem, w tej samej ramce ostrzeżeń. */
+.scope-note {
+  margin: 0;
+  padding: 9px 15px 11px;
+  border-top: 1px solid var(--warn-line);
+  color: var(--warn-ink);
+  font-size: 13px;
+  line-height: 1.45;
+}

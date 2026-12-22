@@ -913,3 +913,136 @@ describe('buildAnalysis: zakres kontroli i jawność pominięć', () => {
     });
   });
 });
+
+describe('buildAnalysis: zwykłe powiązania (ten sam zapis w dwóch miejscach)', () => {
+  // Wymyślony dokument: opłata za hosting podana w umowie i powtórzona w załączniku.
+  const linked: MergedPage[] = [
+    {
+      page: 1,
+      text: 'Opłata za hosting w maju 2031 r. wynosi 640 USD netto.\nOpłata za wsparcie w maju 2031 r. wynosi 640 USD netto.\nKaucja 2 000,00 zł netto płatna do 10.05.2031.',
+      source: 'text',
+      check: 'compared',
+      hiddenLines: 0,
+      numberDiff: null,
+    },
+    {
+      page: 2,
+      text: 'Załącznik. Hosting w maju 2031 r.: 640 USD netto.\nKaucja 2 460,00 zł brutto płatna do 12.05.2031.\nHosting w czerwcu 2031 r.: 700 USD netto.',
+      source: 'text',
+      check: 'compared',
+      hiddenLines: 0,
+      numberDiff: null,
+    },
+  ];
+  const amounts = [
+    {
+      quote: 'Opłata za hosting w maju 2031 r. wynosi 640 USD netto',
+      value: 640,
+      currency: 'USD',
+      context: 'hosting w maju',
+      sourcePage: 1,
+    },
+    {
+      quote: 'Hosting w maju 2031 r.: 640 USD netto',
+      value: 640,
+      currency: 'USD',
+      context: 'hosting w maju, załącznik',
+      sourcePage: 2,
+    },
+    {
+      quote: 'Opłata za wsparcie w maju 2031 r. wynosi 640 USD netto',
+      value: 640,
+      currency: 'USD',
+      context: 'wsparcie w maju',
+      sourcePage: 1,
+    },
+  ];
+  const hosting = {
+    subject: 'opłata za hosting w maju 2031 r.',
+    sources: [
+      { page: 1, quote: 'Opłata za hosting w maju 2031 r. wynosi 640 USD netto' },
+      { page: 2, quote: 'Hosting w maju 2031 r.: 640 USD netto' },
+    ],
+  };
+  const withRelations = (
+    relations: ModelResponse['relations'],
+    extra: Partial<ModelResponse> = {},
+  ) => build({ amounts, dates: [], relations, ...extra }, linked);
+
+  it('łączy dwa miejsca z tą samą wartością i odsyła do obu kwot, poza licznikiem rozbieżności', () => {
+    const analysis = withRelations([hosting]);
+    expect(analysis.relations).toEqual([
+      {
+        id: 'p1',
+        subject: 'opłata za hosting w maju 2031 r.',
+        sources: [
+          { page: 1, quote: 'Opłata za hosting w maju 2031 r. wynosi 640 USD netto' },
+          { page: 2, quote: 'Hosting w maju 2031 r.: 640 USD netto' },
+        ],
+        related: ['a1', 'a2'],
+      },
+    ]);
+    expect(analysis.discrepancies).toEqual([]);
+    expect(AnalysisSchema.safeParse(analysis).success).toBe(true);
+  });
+
+  it('sama zgodność kwot nie tworzy powiązania: bez pary od modelu nie ma nic', () => {
+    // Hosting i wsparcie kosztują tyle samo, ale nikt nie stwierdził, że to ta sama sprawa.
+    expect(withRelations([]).relations).toEqual([]);
+    expect(withRelations(undefined).relations).toEqual([]);
+  });
+
+  it('odrzuca parę, której cytatu nie ma w dokumencie albo oba wskazują to samo miejsce', () => {
+    const missing = {
+      ...hosting,
+      sources: [hosting.sources[0], { page: 2, quote: 'Hosting w maju 2031 r.: 999 USD netto' }],
+    };
+    const samePlace = { ...hosting, sources: [hosting.sources[0], hosting.sources[0]] };
+    expect(withRelations([missing, samePlace]).relations).toEqual([]);
+  });
+
+  it('odrzuca parę bez wspólnej wartości, na innej podstawie albo z inną datą', () => {
+    const otherValue = {
+      subject: 'hosting',
+      sources: [hosting.sources[0], { page: 2, quote: 'Hosting w czerwcu 2031 r.: 700 USD netto' }],
+    };
+    const netGross = {
+      subject: 'kaucja',
+      sources: [
+        { page: 1, quote: 'Kaucja 2 000,00 zł netto' },
+        { page: 2, quote: 'Kaucja 2 460,00 zł brutto' },
+      ],
+    };
+    const otherDate = {
+      subject: 'termin kaucji',
+      sources: [
+        { page: 1, quote: 'Kaucja 2 000,00 zł netto płatna do 10.05.2031' },
+        { page: 2, quote: 'Kaucja 2 460,00 zł brutto płatna do 12.05.2031' },
+      ],
+    };
+    expect(withRelations([otherValue, netGross, otherDate]).relations).toEqual([]);
+  });
+
+  it('wspólny rok to za mało, żeby uznać dwa zapisy za ten sam', () => {
+    const onlyYear = {
+      subject: 'hosting',
+      sources: [
+        { page: 1, quote: 'w maju 2031 r.' },
+        { page: 2, quote: 'Hosting w czerwcu 2031 r.' },
+      ],
+    };
+    expect(withRelations([onlyYear]).relations).toEqual([]);
+  });
+
+  it('nie powtarza tej samej pary i nie dubluje pary pokazanej już jako rozbieżność', () => {
+    expect(withRelations([hosting, hosting]).relations).toHaveLength(1);
+    const asConflict = {
+      kind: 'amendment' as const,
+      description: 'Załącznik powtarza opłatę.',
+      sources: hosting.sources,
+    };
+    const analysis = withRelations([hosting], { discrepancies: [asConflict] });
+    expect(analysis.discrepancies).toHaveLength(1);
+    expect(analysis.relations).toEqual([]);
+  });
+});

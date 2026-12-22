@@ -23,6 +23,8 @@ export interface OcrPacksTiming {
   queue: number;
   /** Najdłuższa rozmowa serwera z usługą OCR dla jednej paczki (paczka i ponowienia braków). */
   service: number;
+  /** Czy serwer przysłał swój pomiar (kolejka i usługa). Starsza wersja serwera go nie ma. */
+  measured: boolean;
 }
 
 /**
@@ -46,7 +48,7 @@ export function createOcrPacks(
 ) {
   const reads = new Map<number, OcrRead>();
   const pending: Array<Promise<void>> = [];
-  const timing: OcrPacksTiming = { total: 0, queue: 0, service: 0 };
+  const timing: OcrPacksTiming = { total: 0, queue: 0, service: 0, measured: false };
   let pack: PageImage[] = [];
   let chars = 0;
   let fatal: unknown = null;
@@ -74,6 +76,7 @@ export function createOcrPacks(
               }
             }
             if (answer.timing) {
+              timing.measured = true;
               timing.queue = Math.max(timing.queue, answer.timing.queueMs);
               timing.service = Math.max(
                 timing.service,

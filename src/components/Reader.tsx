@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useState } from 'react';
 import type { Analysis } from '../../shared/schema';
-import { issueTitle } from '../lib/issues';
+import { entriesOf, issueTitle } from '../lib/issues';
 import { relatedSpots, toneOf, type Mark, type ReaderView, type Spot } from '../lib/targets';
 import { PageView, type Jump } from './PageView';
 
@@ -60,7 +60,7 @@ export function Reader({
   const total = pdf.numPages;
 
   const issue =
-    view.mode === 'issue' ? analysis.discrepancies.find((item) => item.id === view.issueId) : null;
+    view.mode === 'issue' ? entriesOf(analysis).find((item) => item.id === view.issueId) : null;
   const activeSpot = spots.find((spot) => spot.key === view.activeKey);
   const activeMark =
     view.extra ??

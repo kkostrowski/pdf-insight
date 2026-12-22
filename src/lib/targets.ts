@@ -1,20 +1,22 @@
-import type { Analysis, Discrepancy } from '../../shared/schema';
+import type { Analysis } from '../../shared/schema';
 import { formatAmount, formatDate } from './format';
-import { groupIssues, issueTitle } from './issues';
+import { entriesOf, groupIssues, issueTitle, type Entry } from './issues';
 import { locateQuote, type Box, type PageLayout } from './locate';
 
 // Miejsca w dokumencie, które można pokazać w podglądzie obok wyniku: cytat każdej kwoty
-// i daty oraz każde źródło rozbieżności. Powiązania bierzemy wyłącznie z wyniku analizy
-// (identyfikatory i lista "related"), nigdy z tego, że dwie liczby wyglądają tak samo.
+// i daty oraz każde źródło rozbieżności albo zwykłego powiązania. Powiązania bierzemy
+// wyłącznie z wyniku analizy (identyfikatory i lista "related"), nigdy z tego, że dwie
+// liczby wyglądają tak samo. Źródła pozycji mają własne miejsca także wtedy, gdy lista
+// "related" jest pusta (np. liczba sztuk, której nie ma wśród kwot i dat).
 
 /** Kolor miejsca: zwykła wartość, potwierdzona różnica, możliwa niezgodność, powiązanie. */
 export type Tone = 'fact' | 'confirmed' | 'possible' | 'relation';
 
 /** Jedno wskazywalne miejsce w dokumencie. */
 export interface Spot {
-  /** Klucz miejsca: identyfikator kwoty lub daty ("a3") albo "r2:0" dla źródła rozbieżności. */
+  /** Klucz miejsca: identyfikator kwoty lub daty ("a3") albo "r2:0" dla źródła pozycji "r2". */
   key: string;
-  /** Identyfikator pozycji po lewej stronie, do której to miejsce należy ("a3" albo "r2"). */
+  /** Identyfikator pozycji po lewej stronie, do której to miejsce należy ("a3", "r2", "p1"). */
   owner: string;
   page: number;
   quote: string;
@@ -30,14 +32,14 @@ export interface Mark extends Spot {
   precision: 'text' | 'block';
 }
 
-/** Kolor pozycji z listy rozbieżności. */
-export function toneOf(item: Discrepancy, analysis: Analysis): Tone {
-  const alarm = groupIssues(analysis.discrepancies).alarms.find((entry) => entry.id === item.id);
+/** Kolor pozycji: rozbieżności albo zwykłego powiązania. */
+export function toneOf(item: Entry, analysis: Analysis): Tone {
+  const alarm = groupIssues(entriesOf(analysis)).alarms.find((entry) => entry.id === item.id);
   if (alarm) return alarm.certainty;
   return item.kind === 'reading_error' ? 'possible' : 'relation';
 }
 
-/** Zbiera wszystkie miejsca wyniku: cytaty kwot i dat, potem źródła rozbieżności. */
+/** Zbiera wszystkie miejsca wyniku: cytaty kwot i dat, potem źródła rozbieżności i powiązań. */
 export function buildSpots(analysis: Analysis): Spot[] {
   const facts = [
     ...analysis.amounts.map((item) => ({
@@ -56,7 +58,7 @@ export function buildSpots(analysis: Analysis): Spot[] {
       tone: 'fact' as const,
       label: `${value}: ${item.context}`,
     }));
-  const sources = analysis.discrepancies
+  const sources = entriesOf(analysis)
     .filter((item) => item.id !== '')
     .flatMap((item) =>
       item.sources.map((source, index) => ({
@@ -72,15 +74,18 @@ export function buildSpots(analysis: Analysis): Spot[] {
 }
 
 /**
- * Miejsca powiązane ze wskazanym. Dla kwoty lub daty: źródła rozbieżności, które wymieniają
- * ją na liście "related". Dla źródła rozbieżności: pozostałe źródła tej samej pozycji.
+ * Miejsca powiązane ze wskazanym. Dla kwoty lub daty: źródła rozbieżności i powiązań, które
+ * wymieniają ją na liście "related" (stąd przejście działa w obie strony: z zapisu na s. 5
+ * do zapisu na s. 56 i z powrotem). Dla źródła pozycji: pozostałe źródła tej samej pozycji.
  */
 export function relatedSpots(analysis: Analysis, spots: Spot[], key: string): Spot[] {
   const spot = spots.find((entry) => entry.key === key);
   if (!spot) return [];
   const owners =
     spot.tone === 'fact'
-      ? analysis.discrepancies.filter((item) => item.related.includes(key)).map((item) => item.id)
+      ? entriesOf(analysis)
+          .filter((item) => item.related.includes(key))
+          .map((item) => item.id)
       : [spot.owner];
   return spots.filter(
     (entry) => entry.key !== key && entry.tone !== 'fact' && owners.includes(entry.owner),
@@ -88,9 +93,9 @@ export function relatedSpots(analysis: Analysis, spots: Spot[], key: string): Sp
 }
 
 /** Rozbieżności i powiązania, które dotyczą kwoty albo daty o podanym identyfikatorze. */
-export function issuesOf(analysis: Analysis, factId: string): Discrepancy[] {
+export function issuesOf(analysis: Analysis, factId: string): Entry[] {
   if (factId === '') return [];
-  return analysis.discrepancies.filter((item) => item.related.includes(factId));
+  return entriesOf(analysis).filter((item) => item.related.includes(factId));
 }
 
 /**
