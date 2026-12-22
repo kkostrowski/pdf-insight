@@ -184,7 +184,7 @@ export function buildFindings(facts: FindingFacts): Finding[] {
   }
   if (scaleDoubts.length > 0) {
     // Pokazujemy odpowiedź modelu, ale nie w tabeli kwot: jej wartość może być błędna
-    // o kilka rzędów wielkości ("19 PLN" zamiast 19 mld zł).
+    // o kilka rzędów wielkości ("7 PLN" zamiast 7 mld zł).
     const number = new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 2 });
     const listed = scaleDoubts
       .map((doubt) => `${number.format(doubt.value)} ${doubt.currency} (${doubt.context})`)

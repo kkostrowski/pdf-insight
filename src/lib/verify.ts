@@ -121,9 +121,9 @@ export function mentionsMultiplier(text: string): boolean {
 }
 
 /**
- * Rozwija kwotę zapisaną z mnożnikiem do pełnej wartości: dla cytatu "26,7 mld zł" i wartości
- * 26,7 od modelu zwraca 26 700 000 000. Model czasem przepisuje samą liczbę sprzed mnożnika,
- * a "26,7 PLN" to zupełnie inna kwota niż ta w dokumencie.
+ * Rozwija kwotę zapisaną z mnożnikiem do pełnej wartości: dla cytatu "38,4 mld zł" i wartości
+ * 38,4 od modelu zwraca 38 400 000 000. Model czasem przepisuje samą liczbę sprzed mnożnika,
+ * a "38,4 PLN" to zupełnie inna kwota niż ta w dokumencie.
  * Rozwijamy tylko wtedy, gdy nie ma wątpliwości: w cytacie jest dokładnie jedna kwota
  * z mnożnikiem i walutą, waluta zgadza się z podaną przez model, liczba przed mnożnikiem to
  * dokładnie wartość od modelu i ta sama liczba nie stoi w cytacie drugi raz bez mnożnika.
@@ -152,7 +152,7 @@ export function expandedAmount(quote: string, value: number, currency: string): 
 /**
  * Czy w miejscu cytatu na stronie stoi dokładnie kwota "value", czytana jako cała liczba.
  * Sam cytat tego nie dowodzi: model może go urwać w środku liczby ("500 PLN" z zapisu
- * "184 500 PLN") albo tuż przed mnożnikiem ("4,2" z zapisu "4,2 mln zł"). Dlatego czytamy
+ * "271 300 PLN") albo tuż przed mnożnikiem ("4,2" z zapisu "4,2 mln zł"). Dlatego czytamy
  * liczby z tekstu strony, a nie z cytatu: bierzemy tylko te, które w całości mieszczą się
  * w cytacie, i każdą razem z mnożnikiem stojącym za nią na stronie (także już poza cytatem).
  * Liczba ze znakiem procentu to nie kwota. Zapis dwuznaczny ("2,400": dwa i cztery dziesiąte
@@ -298,7 +298,7 @@ const QUOTE_MARGIN = 24;
  * Czy dopasowanie przecinałoby liczbę: "1 PLN" wewnątrz "21 PLN" albo "200 zł" wewnątrz
  * "163 200 zł". Takie trafienie nie jest cytatem, tylko przypadkową zbieżnością cyfr.
  * "glued" mówi, czy dwa słowa po obu stronach odstępu są na stronie jedną liczbą, czyli
- * dzieli je sam odstęp albo znak grupy cyfr. W zapisie "100% 184 500,00 zł" liczbę 184 500
+ * dzieli je sam odstęp albo znak grupy cyfr. W zapisie "100% 271 300,00 zł" liczbę 271 300
  * poprzedza "100", ale stoi między nimi znak procentu, więc to dwie osobne liczby.
  */
 function cutsNumber(

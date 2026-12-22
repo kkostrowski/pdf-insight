@@ -267,7 +267,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
   const amountRows = money
     .map((original) => {
       const place = locate(original.quote, original.sourcePage);
-      // Model czasem przepisuje samą liczbę sprzed mnożnika ("26,7" z zapisu "26,7 mld zł").
+      // Model czasem przepisuje samą liczbę sprzed mnożnika ("38,4" z zapisu "38,4 mld zł").
       // Rozwijamy ją do pełnej kwoty tylko wtedy, gdy cytat jest jednoznaczny i to samo
       // mówi strona w każdym miejscu, w którym ten cytat stoi.
       const expanded = place
