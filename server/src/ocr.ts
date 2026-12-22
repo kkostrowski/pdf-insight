@@ -1,4 +1,4 @@
-import type { OcrBlock } from '../../shared/schema';
+import type { OcrBlock, OcrStatus } from '../../shared/schema';
 import { config } from './config';
 import { ocrProvider } from './providers';
 import { ProviderError } from './providers/types';
@@ -34,43 +34,56 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Ile razy próbujemy rozpoznać jedną stronę, zanim uznamy ją za nieodczytaną. */
 const OCR_ATTEMPTS = 3;
 
+/** Jak skończyło się rozpoznawanie strony po wszystkich próbach. */
+export interface OcrPageRead {
+  /**
+   * read: jest treść. empty: usługa poprawnie odpowiedziała, że nic nie widzi.
+   * incomplete: odpowiedź była ucięta. failed: błąd usługi albo brak odpowiedzi.
+   */
+  status: OcrStatus;
+  blocks: OcrBlock[];
+  /** Liczba prób; trafia do dziennika serwera, żeby było widać, jak często trzeba ponawiać. */
+  attempts: number;
+}
+
 /**
  * Rozpoznaje jedną stronę, w razie niepowodzenia ponawia (łącznie do 3 prób).
  * Zmierzone: usługa w kilku procentach wywołań zwraca pustą stronę z kodem sukcesu.
- * Pusty wynik traktujemy więc jak błąd i od razu próbujemy ponownie. Po prawdziwym błędzie
+ * Każdy wynik bez treści traktujemy więc jak powód do ponowienia. Po prawdziwym błędzie
  * (przeciążenie, sieć) czekamy chwilę, coraz dłużej, żeby nie dobijać usługi.
  *
  * Granice: wszystkie próby jednej strony mają wspólny budżet czasu, błędu trwałego
  * (np. zły klucz) nie ponawiamy, a "signal" kończy pracę, gdy klient zrezygnował.
  *
- * Wynik: ok = usługa odpowiedziała. Puste "blocks" przy ok oznacza, że OCR patrzył
- * i nic nie zobaczył (pusta strona); ok = false oznacza awarię usługi.
- * "attempts" trafia do dziennika serwera: widać, jak często potrzebne są ponowienia.
+ * Gdy żadna próba nie dała treści, wynik mówi dlaczego. Ucięta odpowiedź ma pierwszeństwo
+ * (na stronie na pewno coś jest), potem "pusto" (usługa choć raz poprawnie odpowiedziała,
+ * że nic nie widzi), na końcu awaria. Samo "pusto" nie dowodzi pustej strony: przeglądarka
+ * sprawdza jeszcze na pikselach, czy obraz rzeczywiście jest pusty.
  */
-export async function ocrPage(
-  imageBase64: string,
-  signal: AbortSignal,
-): Promise<{ ok: boolean; blocks: OcrBlock[]; attempts: number }> {
+export async function ocrPage(imageBase64: string, signal: AbortSignal): Promise<OcrPageRead> {
   const jpeg = new Uint8Array(Buffer.from(imageBase64, 'base64'));
   return withSlot(async () => {
     const deadline = Date.now() + config.ocrBudgetMs;
-    let answered = false;
+    const seen = new Set<OcrStatus>();
     let attempt = 0;
     while (attempt < OCR_ATTEMPTS && !signal.aborted && deadline - Date.now() > 1000) {
       attempt += 1;
       const timeLeft = Math.min(config.ocrTimeoutMs, deadline - Date.now());
       try {
-        const blocks = await ocrProvider.recognize(
+        const outcome = await ocrProvider.recognize(
           jpeg,
           AbortSignal.any([signal, AbortSignal.timeout(timeLeft)]),
         );
-        if (blocks.length > 0) return { ok: true, blocks, attempts: attempt };
-        answered = true;
+        if (outcome.status === 'read') {
+          return { status: 'read', blocks: outcome.blocks, attempts: attempt };
+        }
+        seen.add(outcome.status);
       } catch (error) {
         if (error instanceof ProviderError && error.permanent) break;
         if (attempt < OCR_ATTEMPTS) await sleep(500 * attempt);
       }
     }
-    return { ok: answered, blocks: [], attempts: attempt };
+    const status = seen.has('incomplete') ? 'incomplete' : seen.has('empty') ? 'empty' : 'failed';
+    return { status, blocks: [], attempts: attempt };
   });
 }

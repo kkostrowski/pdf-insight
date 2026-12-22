@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OcrBlock } from '../../shared/schema';
-import { chooseOcrPages, digitDiff, mergePage } from './merge';
+import { chooseOcrPages, digitDiff, mergePage, toOcrRead } from './merge';
 import type { NativePage, NativePiece } from './types';
 
 /** Blok OCR we wspólnym formacie aplikacji: rodzaj, prostokąt i tekst. */
@@ -105,13 +105,62 @@ describe('mergePage', () => {
     const native = page([piece('Sam tekst', 100, 100, true)]);
     expect(mergePage(native, 'skipped')).toMatchObject({ text: 'Sam tekst', check: 'skipped' });
     expect(mergePage(native, 'failed')).toMatchObject({ text: 'Sam tekst', check: 'failed' });
-    // OCR oddał pustą stronę, choć plik ma tekst: traktujemy to jak awarię, nie jak porównanie.
-    expect(mergePage(native, [])).toMatchObject({ text: 'Sam tekst', check: 'failed' });
+    expect(mergePage(native, 'incomplete')).toMatchObject({
+      text: 'Sam tekst',
+      check: 'incomplete',
+    });
+    // OCR oddał pustą stronę, choć plik ma tekst: to nie jest porównanie.
+    expect(mergePage(native, [])).toMatchObject({ text: 'Sam tekst', check: 'unconfirmed' });
+    expect(mergePage({ ...native, hasInk: true }, [])).toMatchObject({ check: 'unconfirmed' });
   });
 
-  it('odróżnia stronę pustą (OCR nic nie zobaczył) od nieodczytanej', () => {
-    expect(mergePage(page([]), [])).toMatchObject({ text: '', check: 'compared' });
-    expect(mergePage(page([]), 'failed')).toMatchObject({ text: '', check: 'failed' });
+  describe('strona bez tekstu w pliku (np. skan) i odczyt OCR bez treści', () => {
+    const scan = (hasInk?: boolean) => ({ ...page([]), hasInk });
+
+    it('jest pusta tylko wtedy, gdy OCR nic nie widzi i obraz strony też jest pusty', () => {
+      expect(mergePage(scan(false), [])).toMatchObject({ text: '', check: 'empty' });
+    });
+
+    it('nie jest pusta, gdy na obrazie coś widać, choć OCR nie oddał treści', () => {
+      expect(mergePage(scan(true), [])).toMatchObject({ text: '', check: 'unconfirmed' });
+    });
+
+    it('nie jest pusta, gdy obrazu strony nie sprawdzono', () => {
+      expect(mergePage(scan(), [])).toMatchObject({ text: '', check: 'unconfirmed' });
+    });
+
+    it('awaria i ucięta odpowiedź OCR nigdy nie dają statusu porównania', () => {
+      for (const hasInk of [true, false, undefined]) {
+        expect(mergePage(scan(hasInk), 'failed')).toMatchObject({ text: '', check: 'failed' });
+        expect(mergePage(scan(hasInk), 'incomplete')).toMatchObject({
+          text: '',
+          check: 'incomplete',
+        });
+      }
+    });
+  });
+
+  describe('toOcrRead: odpowiedź serwera o jednej stronie', () => {
+    const blocks = [block('text', [0, 0, 500, 100], 'Treść strony')];
+
+    it('rozróżnia treść, pustą stronę, uciętą odpowiedź i awarię', () => {
+      expect(toOcrRead({ page: 1, ok: true, status: 'read', blocks })).toEqual(blocks);
+      expect(toOcrRead({ page: 1, ok: true, status: 'empty', blocks: [] })).toEqual([]);
+      expect(toOcrRead({ page: 1, ok: false, status: 'incomplete', blocks: [] })).toBe(
+        'incomplete',
+      );
+      expect(toOcrRead({ page: 1, ok: false, status: 'failed', blocks: [] })).toBe('failed');
+    });
+
+    it('status "read" bez bloków traktuje jak awarię, nie jak pustą stronę', () => {
+      expect(toOcrRead({ page: 1, ok: true, status: 'read', blocks: [] })).toBe('failed');
+    });
+
+    it('rozumie starszy serwer, który przysyła samo "ok"', () => {
+      expect(toOcrRead({ page: 1, ok: true, blocks })).toEqual(blocks);
+      expect(toOcrRead({ page: 1, ok: true, blocks: [] })).toEqual([]);
+      expect(toOcrRead({ page: 1, ok: false, blocks: [] })).toBe('failed');
+    });
   });
 
   it('usuwa tekst niewidoczny na pikselach także wtedy, gdy OCR zawiódł', () => {

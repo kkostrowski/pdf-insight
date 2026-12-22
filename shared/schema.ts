@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_OCR_PAGES, MAX_PAGES } from './limits';
+import { MAX_PAGES, OCR_PAGES_PER_REQUEST } from './limits';
 
 // Ten plik to "umowa" o kształcie danych. Zod sprawdza w trakcie działania programu,
 // czy dane (np. odpowiedź modelu AI) mają dokładnie taki kształt, jakiego oczekujemy.
@@ -115,6 +115,29 @@ export const DeadlinesSchema = z.object({ deadlines: z.array(z.unknown()) });
 
 /** Skąd pochodzi treść strony: z tekstu PDF, z obrazu (OCR) albo z obu. */
 export const PageSourceSchema = z.enum(['text', 'image', 'mixed']);
+
+/** Treść strony w wyniku: jak wyżej albo "none", gdy na stronie nie odczytano żadnego tekstu. */
+export const PageContentSchema = z.enum(['text', 'image', 'mixed', 'none']);
+
+/**
+ * Wynik porównania strony z jej obrazem (OCR):
+ *  - compared: są oba odczyty i zostały połączone,
+ *  - empty: plik nie ma tu tekstu, OCR nic nie znalazł, a obraz strony jest pusty,
+ *  - unconfirmed: OCR nie zwrócił treści, choć na stronie coś widać albo plik ma tu tekst,
+ *  - incomplete: odpowiedź OCR została ucięta,
+ *  - failed: usługa OCR zawiodła,
+ *  - skipped: strony nie wysłano do OCR (limit stron w długim dokumencie).
+ * Tylko dwa pierwsze oznaczają, że strona została sprawdzona.
+ */
+export const PAGE_CHECKS = [
+  'compared',
+  'empty',
+  'unconfirmed',
+  'incomplete',
+  'failed',
+  'skipped',
+] as const;
+export const PageCheckSchema = z.enum(PAGE_CHECKS);
 
 // ── Odpowiedź modelu AI ───────────────────────────────────────────────────────
 // Model dostaje równolegle osobne pytania: o opis dokumentu, o liczby (kwoty, daty)
@@ -355,6 +378,11 @@ export const AnalysisSchema = z.object({
     // Strony, dla których usługa OCR zawiodła (porównanie z obrazem się nie odbyło).
     pagesOcrFailed: z.array(pageNumber).default([]),
     pagesUnreadable: z.array(pageNumber),
+    // Stan każdej strony z osobna: skąd jest jej treść i jak skończyło się porównanie z obrazem.
+    // Pusta lista w starszych wynikach z historii.
+    pageChecks: z
+      .array(z.object({ page: pageNumber, source: PageContentSchema, check: PageCheckSchema }))
+      .default([]),
     // Zakres kontroli spójności: completed = oba pytania o całym dokumencie, partial = część
     // (np. długi dokument sprawdzany fragmentami), timeout = model nie zdążył, skipped = błąd.
     // Pusta lista rozbieżności przy statusie innym niż completed nie znaczy "brak rozbieżności".
@@ -387,7 +415,7 @@ export const OcrRequestSchema = z.object({
   pages: z
     .array(z.object({ page: pageNumber, image: z.string().min(100).max(4_000_000) }))
     .min(1)
-    .max(MAX_OCR_PAGES),
+    .max(OCR_PAGES_PER_REQUEST),
 });
 
 /** Rodzaje bloków strony we wspólnym formacie aplikacji, niezależnym od dostawcy OCR. */
@@ -417,8 +445,25 @@ export const OcrBlockSchema = z.object({
   text: z.string(),
 });
 
+/**
+ * Jak skończyło się rozpoznawanie obrazu jednej strony:
+ *  - read: usługa odczytała treść,
+ *  - empty: usługa poprawnie odpowiedziała, że na obrazie nic nie widzi,
+ *  - incomplete: odpowiedź usługi została ucięta,
+ *  - failed: usługa zgłosiła błąd albo nie oddała tej strony.
+ */
+export const OCR_STATUSES = ['read', 'empty', 'incomplete', 'failed'] as const;
+
 export const OcrResponseSchema = z.object({
-  pages: z.array(z.object({ page: pageNumber, ok: z.boolean(), blocks: z.array(OcrBlockSchema) })),
+  pages: z.array(
+    z.object({
+      page: pageNumber,
+      // Starsza wersja serwera przysyła tylko "ok"; nowsza także dokładny "status".
+      ok: z.boolean(),
+      status: z.enum(OCR_STATUSES).optional(),
+      blocks: z.array(OcrBlockSchema),
+    }),
+  ),
 });
 
 export const AnalyzeRequestSchema = z.object({
@@ -459,6 +504,8 @@ export type Discrepancy = Analysis['discrepancies'][number];
 export type ReportedDiscrepancy = z.infer<typeof discrepancy>;
 export type Deadline = z.infer<typeof DeadlineSchema>;
 export type PageSource = z.infer<typeof PageSourceSchema>;
+export type PageCheck = z.infer<typeof PageCheckSchema>;
 export type PageText = z.infer<typeof AnalyzeRequestSchema>['pages'][number];
 export type OcrBlock = z.infer<typeof OcrBlockSchema>;
+export type OcrStatus = (typeof OCR_STATUSES)[number];
 export type OcrPageResult = z.infer<typeof OcrResponseSchema>['pages'][number];

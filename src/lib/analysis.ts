@@ -7,6 +7,7 @@ import {
 import { addPeriod, DEADLINE_ASSUMPTIONS, periodLabel } from './deadlines';
 import { buildFindings } from './findings';
 import { formatDate } from './format';
+import { CHECKED } from './merge';
 import { AppError, type MergedPage } from './types';
 import {
   basisClash,
@@ -488,14 +489,24 @@ export function buildAnalysis(input: BuildInput): Analysis {
 
   const hiddenPages = pages.filter((page) => page.hiddenLines > 0).map((page) => page.page);
   const imagePages = pages.filter((page) => page.source !== 'text' && page.text).map((p) => p.page);
-  const compared = pages.filter((page) => page.check === 'compared').map((page) => page.page);
-  // Strona bez żadnego tekstu jest "nieodczytana" tylko wtedy, gdy nie obejrzał jej OCR.
-  // Gdy OCR patrzył i nic nie znalazł, strona jest po prostu pusta.
+  // Porównana jest strona z dwoma połączonymi odczytami albo strona naprawdę pusta
+  // (plik bez tekstu, OCR nic nie widzi, obraz pusty).
+  const compared = pages.filter((page) => CHECKED.includes(page.check)).map((page) => page.page);
+  // Strona bez żadnego tekstu jest "nieodczytana", gdy nie wiemy, czy naprawdę jest pusta:
+  // OCR zawiódł, uciął odpowiedź, oddał pustą przy niepustym obrazie albo nie był pytany.
   const unreadable = pages
-    .filter((page) => !page.text && page.check !== 'compared')
+    .filter((page) => !page.text && !CHECKED.includes(page.check))
     .map((page) => page.page);
+  // Strony z tekstem z pliku, których nie udało się porównać z obrazem, z podziałem na przyczynę.
+  const troubled = (check: MergedPage['check']) =>
+    pages.filter((page) => page.check === check && page.text).map((page) => page.page);
+  const ocrTrouble = {
+    failed: troubled('failed'),
+    incomplete: troubled('incomplete'),
+    unconfirmed: troubled('unconfirmed'),
+  };
   const ocrFailed = pages
-    .filter((page) => page.check === 'failed' && page.text)
+    .filter((page) => !CHECKED.includes(page.check) && page.check !== 'skipped' && page.text)
     .map((page) => page.page);
   const notCompared = pages
     .filter((page) => page.check === 'skipped' && page.text)
@@ -505,7 +516,10 @@ export function buildAnalysis(input: BuildInput): Analysis {
     totalPages: input.totalPages,
     hiddenPages,
     unreadable,
-    ocrFailed,
+    ocrTrouble,
+    unreadableWhy: pages
+      .filter((page) => !page.text && !CHECKED.includes(page.check))
+      .map((page) => ({ page: page.page, check: page.check })),
     imagePages,
     notCompared,
     diffPages: pages.filter((page) => page.numberDiff),
@@ -540,7 +554,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
     keywords: response.keywords,
     discrepancies,
     meta: {
-      schemaVersion: '1.2',
+      schemaVersion: '1.3',
       analyzedAt: new Date().toISOString(),
       model: input.model,
       durationMs: Math.round(input.durationMs),
@@ -550,6 +564,11 @@ export function buildAnalysis(input: BuildInput): Analysis {
       pagesNotCompared: notCompared,
       pagesOcrFailed: ocrFailed,
       pagesUnreadable: unreadable,
+      pageChecks: pages.map((page) => ({
+        page: page.page,
+        source: page.text ? page.source : ('none' as const),
+        check: page.check,
+      })),
       consistencyCheck,
       omitted,
     },

@@ -3,7 +3,7 @@ import { getDocument, GlobalWorkerOptions, type PDFDocumentProxy } from 'pdfjs-d
 // Ręcznie wpisana ścieżka przestałaby działać na GitHub Pages (pułapka z briefu).
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { AppError, type NativePage, type NativePiece } from './types';
-import { isBlank } from './visibility';
+import { hasVisibleContent, isBlank } from './visibility';
 
 // pdf.js czyta PDF w osobnym wątku (workerze), żeby strona się nie zawieszała.
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -77,7 +77,8 @@ export async function readNativePage(
  * Rysuje stronę tak, jak widzi ją człowiek. Zwraca dwie rzeczy:
  *  - obraz JPEG zakodowany w base64, który idzie do OCR,
  *  - tekst strony z oznaczonymi kawałkami niewidocznymi: tam, gdzie plik ma tekst,
- *    a narysowana strona jest pusta (np. biały tekst na białym tle).
+ *    a narysowana strona jest pusta (np. biały tekst na białym tle),
+ *    oraz informację, czy na stronie cokolwiek widać (hasInk).
  */
 export async function renderPage(
   pdf: PDFDocumentProxy,
@@ -105,5 +106,6 @@ export async function renderPage(
   // Zwalniamy pamięć płótna od razu: duży PDF to wiele dużych obrazów.
   canvas.width = 0;
   canvas.height = 0;
-  return { image: dataUrl.slice(dataUrl.indexOf(',') + 1), native: { ...native, pieces } };
+  const hasInk = hasVisibleContent(raster);
+  return { image: dataUrl.slice(dataUrl.indexOf(',') + 1), native: { ...native, pieces, hasInk } };
 }

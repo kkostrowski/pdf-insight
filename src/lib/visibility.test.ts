@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBlank, type Raster } from './visibility';
+import { hasVisibleContent, isBlank, type Raster } from './visibility';
 
 /** Biały obraz 100 x 100 pikseli; "ink" maluje ciemny piksel w podanym punkcie. */
 function whitePage(ink: Array<[number, number]> = []): Raster {
@@ -27,5 +27,27 @@ describe('isBlank', () => {
 
   it('nie orzeka o zbyt małym obszarze', () => {
     expect(isBlank(whitePage(), [100, 100, 110, 110])).toBe(false);
+  });
+});
+
+describe('hasVisibleContent: czy na całej stronie cokolwiek widać', () => {
+  it('jednolita strona jest pusta, także gdy jest szara', () => {
+    expect(hasVisibleContent(whitePage())).toBe(false);
+    const grey = { width: 50, height: 50, data: new Uint8ClampedArray(50 * 50 * 4).fill(128) };
+    expect(hasVisibleContent(grey)).toBe(false);
+  });
+
+  it('pojedyncza kropka (szum skanera) to jeszcze nie treść', () => {
+    expect(hasVisibleContent(whitePage([[30, 15]]))).toBe(false);
+  });
+
+  it('kilka ciemnych pikseli obok siebie, jak krótkie słowo, to już treść', () => {
+    const word: Array<[number, number]> = [];
+    for (let x = 20; x < 30; x++) word.push([x, 40], [x, 41]);
+    expect(hasVisibleContent(whitePage(word))).toBe(true);
+  });
+
+  it('obraz bez pikseli nie ma treści', () => {
+    expect(hasVisibleContent({ width: 0, height: 0, data: new Uint8ClampedArray(0) })).toBe(false);
   });
 });

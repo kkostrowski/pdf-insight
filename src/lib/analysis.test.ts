@@ -334,7 +334,7 @@ describe('buildAnalysis', () => {
       { ...pages[0], check: 'failed' },
       { ...pages[1], source: 'text', check: 'skipped' },
       { page: 3, text: '', source: 'text', check: 'failed', hiddenLines: 0, numberDiff: null },
-      { page: 4, text: '', source: 'text', check: 'compared', hiddenLines: 0, numberDiff: null },
+      { page: 4, text: '', source: 'text', check: 'empty', hiddenLines: 0, numberDiff: null },
     ];
     const analysis = build({}, mixed);
     const pagesOf = (type: string) => analysis.findings.find((item) => item.type === type)?.pages;
@@ -342,6 +342,87 @@ describe('buildAnalysis', () => {
     expect(pagesOf('not_compared')).toEqual([2]);
     expect(pagesOf('unreadable_pages')).toEqual([3]); // strona 4 jest pusta, a nie nieodczytana
     expect(analysis.meta).toMatchObject({ mode: 'selective', pagesOcrFailed: [1] });
+    expect(analysis.meta.pagesCompared).toEqual([4]);
+  });
+
+  describe('strona bez tekstu, na której OCR nie oddał treści', () => {
+    const blankish = (check: MergedPage['check']): MergedPage => ({
+      page: 3,
+      text: '',
+      source: 'text',
+      check,
+      hiddenLines: 0,
+      numberDiff: null,
+    });
+    const unreadable = (check: MergedPage['check']) =>
+      build({}, [...pages, blankish(check)]).findings.find(
+        (item) => item.type === 'unreadable_pages',
+      );
+
+    it('ucięta odpowiedź OCR nie jest porównaniem: strona jest nieodczytana', () => {
+      const analysis = build({}, [...pages, blankish('incomplete')]);
+      expect(analysis.meta).toMatchObject({
+        mode: 'selective',
+        pagesCompared: [1, 2],
+        pagesUnreadable: [3],
+      });
+      expect(unreadable('incomplete')?.description).toContain('ucięta');
+    });
+
+    it('pusta odpowiedź OCR przy niepustym obrazie nie jest pustą stroną', () => {
+      expect(unreadable('unconfirmed')?.pages).toEqual([3]);
+      expect(unreadable('unconfirmed')?.description).toContain('nie potwierdziła');
+    });
+
+    it('awaria OCR podaje przyczynę i radę ponowienia', () => {
+      expect(unreadable('failed')?.description).toContain('nie odpowiedziała');
+      expect(unreadable('failed')?.description).toContain('Uruchom analizę ponownie');
+    });
+
+    it('strona bez tekstu poza limitem OCR nie dostaje rady ponowienia', () => {
+      expect(unreadable('skipped')?.description).toContain('limicie');
+      expect(unreadable('skipped')?.description).not.toContain('Uruchom analizę ponownie');
+    });
+
+    it('naprawdę pusta strona nie budzi ostrzeżenia i liczy się jako sprawdzona', () => {
+      const analysis = build({}, [...pages, blankish('empty')]);
+      expect(unreadable('empty')).toBeUndefined();
+      expect(analysis.meta).toMatchObject({ mode: 'full', pagesCompared: [1, 2, 3] });
+    });
+  });
+
+  it('strona z tekstem i kłopotem OCR ma w ostrzeżeniu przyczynę tego kłopotu', () => {
+    const analysis = build({}, [
+      { ...pages[0], check: 'incomplete' },
+      { ...pages[1], source: 'text', check: 'unconfirmed' },
+    ]);
+    const finding = analysis.findings.find((item) => item.type === 'ocr_failed');
+    expect(finding?.pages).toEqual([1, 2]);
+    expect(finding?.description).toContain('ucięta (strona 1)');
+    expect(finding?.description).toContain('nie zwróciła treści, choć plik ma tu tekst (strona 2)');
+    expect(analysis.meta.pagesOcrFailed).toEqual([1, 2]);
+  });
+
+  it('eksport podaje stan każdej strony z osobna', () => {
+    const analysis = build({}, [
+      pages[0],
+      { ...pages[1], check: 'compared' },
+      { page: 3, text: '', source: 'text', check: 'incomplete', hiddenLines: 0, numberDiff: null },
+      {
+        page: 4,
+        text: 'Tekst z pliku.',
+        source: 'text',
+        check: 'skipped',
+        hiddenLines: 0,
+        numberDiff: null,
+      },
+    ]);
+    expect(analysis.meta.pageChecks).toEqual([
+      { page: 1, source: 'text', check: 'compared' },
+      { page: 2, source: 'image', check: 'compared' },
+      { page: 3, source: 'none', check: 'incomplete' },
+      { page: 4, source: 'text', check: 'skipped' },
+    ]);
   });
 });
 

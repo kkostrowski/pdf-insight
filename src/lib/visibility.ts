@@ -9,6 +9,37 @@ export interface Raster {
   data: Uint8ClampedArray;
 }
 
+/** Od jakiej części pikseli różnych od tła uznajemy, że na stronie coś widać (ok. jedno słowo). */
+const MIN_INK_SHARE = 0.0002;
+
+/** O ile składowa koloru musi odbiegać od tła, żeby piksel liczyć jako druk, a nie szum skanu. */
+const INK_CONTRAST = 60;
+
+/**
+ * Czy na obrazie całej strony cokolwiek widać. Tło to średni kolor strony; liczymy piksele,
+ * które wyraźnie od niego odbiegają. Pojedyncze kropki (szum skanera) nie wystarczą.
+ * Służy do odróżnienia naprawdę pustej strony od strony, na której OCR niczego nie oddał.
+ */
+export function hasVisibleContent(raster: Raster): boolean {
+  const pixels = raster.width * raster.height;
+  if (pixels === 0) return false;
+  const mean = [0, 0, 0];
+  for (let at = 0; at < raster.data.length; at += 4) {
+    for (let channel = 0; channel < 3; channel++) mean[channel] += raster.data[at + channel];
+  }
+  for (let channel = 0; channel < 3; channel++) mean[channel] /= pixels;
+  let ink = 0;
+  for (let at = 0; at < raster.data.length; at += 4) {
+    for (let channel = 0; channel < 3; channel++) {
+      if (Math.abs(raster.data[at + channel] - mean[channel]) > INK_CONTRAST) {
+        ink += 1;
+        break;
+      }
+    }
+  }
+  return ink / pixels >= MIN_INK_SHARE;
+}
+
 /** O ile mogą różnić się składowe koloru, żeby obszar nadal uznać za jednolity. */
 const COLOR_TOLERANCE = 12;
 

@@ -1,6 +1,9 @@
-import type { OcrBlock, PageSource } from '../../shared/schema';
+import type { OcrBlock, OcrPageResult, PageSource } from '../../shared/schema';
 import type { MergedPage, NativePage, OcrRead } from './types';
 import { currenciesIn } from './verify';
+
+/** Statusy strony, przy których porównanie z obrazem się odbyło. */
+export const CHECKED: ReadonlyArray<MergedPage['check']> = ['compared', 'empty'];
 
 // Łączenie dwóch odczytów tej samej strony:
 //  - tekst z pliku PDF ma dokładne litery i cyfry, ale może zawierać treść niewidoczną na stronie,
@@ -174,14 +177,17 @@ export function mergePage(native: NativePage, ocr: OcrRead): MergedPage {
     .join('')
     .trim();
 
-  // Bez odczytu OCR zostaje sam tekst z PDF. Pusty odczyt przy stronie z tekstem też
-  // traktujemy jak awarię: OCR czasem oddaje pustą stronę, choć coś na niej jest.
-  if (typeof ocr === 'string' || (ocr.length === 0 && nativeText)) {
+  // Bez treści z OCR zostaje sam tekst z PDF, a strona dostaje status mówiący, dlaczego.
+  // "Pusta" jest tylko strona, na której zgadzają się trzy rzeczy: plik nie ma tu tekstu,
+  // OCR poprawnie odpowiedział, że nic nie widzi, i obraz strony rzeczywiście jest pusty.
+  // OCR czasem oddaje pustą stronę, choć coś na niej jest, więc sama jego odpowiedź nie wystarcza.
+  if (typeof ocr === 'string' || ocr.length === 0) {
+    const blank = !nativeText && native.hasInk === false;
     return {
       page: native.page,
       text: nativeText,
       source: 'text',
-      check: typeof ocr === 'string' ? ocr : 'failed',
+      check: typeof ocr === 'string' ? ocr : blank ? 'empty' : 'unconfirmed',
       hiddenLines,
       numberDiff: null,
     };
@@ -259,6 +265,17 @@ export function mergePage(native: NativePage, ocr: OcrRead): MergedPage {
     hiddenLines,
     numberDiff: diffs.length > 0 ? [...new Set(diffs)].join('; ') : null,
   };
+}
+
+/**
+ * Tłumaczy odpowiedź serwera o jednej stronie na odczyt OCR. Pusta lista bloków znaczy
+ * wyłącznie "usługa poprawnie odpowiedziała, że nic nie widzi"; awaria i ucięta odpowiedź
+ * mają własne wartości. Starszy serwer nie przysyła pola "status", tylko "ok".
+ */
+export function toOcrRead(page: OcrPageResult): OcrRead {
+  const status = page.status ?? (page.ok ? (page.blocks.length > 0 ? 'read' : 'empty') : 'failed');
+  if (status === 'read') return page.blocks.length > 0 ? page.blocks : 'failed';
+  return status === 'empty' ? [] : status;
 }
 
 /** Strona z mniejszą ilością tekstu w pliku to zapewne skan (czasem z samą tekstową stopką). */

@@ -1,8 +1,13 @@
-import { hasEnoughContent, MAX_OCR_PAGES, MAX_PAGES, MIN_WORDS } from '../../shared/limits';
+import {
+  hasEnoughContent,
+  MAX_PAGES,
+  MIN_WORDS,
+  OCR_PAGES_PER_ANALYSIS,
+} from '../../shared/limits';
 import type { Analysis } from '../../shared/schema';
 import { postAnalyze, postOcr } from '../api/client';
 import { buildAnalysis } from './analysis';
-import { chooseOcrPages, mergePage } from './merge';
+import { CHECKED, chooseOcrPages, mergePage, toOcrRead } from './merge';
 import { openPdf, readNativePage, renderPage } from './pdf';
 import { AppError, type NativePage, type OcrRead } from './types';
 
@@ -45,7 +50,7 @@ export async function runAnalysis(
 
     // 2. Obrazy stron do OCR (po kolei, żeby nie trzymać w pamięci wielu dużych obrazów naraz).
     const images: Array<{ page: number; image: string }> = [];
-    for (const pageNumber of chooseOcrPages(natives, MAX_OCR_PAGES)) {
+    for (const pageNumber of chooseOcrPages(natives, OCR_PAGES_PER_ANALYSIS)) {
       onStep('read', `strona ${pageNumber} z ${total}`);
       const rendered = await renderPage(pdf, natives[pageNumber - 1]);
       natives[pageNumber - 1] = rendered.native;
@@ -53,23 +58,22 @@ export async function runAnalysis(
       signal.throwIfAborted();
     }
 
-    // Wynik OCR każdej strony: bloki, 'failed' (wysłana, ale bez odpowiedzi) albo 'skipped'
-    // (niewysłana). Awaria OCR nie przerywa analizy: zostaje tekst z pliku i ostrzeżenie.
+    // Wynik OCR każdej strony: bloki, 'incomplete' (odpowiedź ucięta), 'failed' (wysłana, ale
+    // bez odpowiedzi) albo 'skipped' (niewysłana). Kłopot z OCR nie przerywa analizy: zostaje
+    // tekst z pliku i ostrzeżenie z numerem strony.
     onStep('ocr');
     const reads = new Map<number, OcrRead>(images.map(({ page }) => [page, 'failed']));
-    for (const page of await postOcr(images, signal)) {
-      if (page.ok) reads.set(page.page, page.blocks);
-    }
+    for (const page of await postOcr(images, signal)) reads.set(page.page, toOcrRead(page));
 
     // 3. Połączenie odczytów.
     const merged = natives.map((native) => mergePage(native, reads.get(native.page) ?? 'skipped'));
     const text = merged.map((page) => page.text).join('\n');
     if (!hasEnoughContent(text)) {
       // Trzy różne przyczyny, trzy różne komunikaty. Ponowienie ma sens tylko przy awarii OCR.
-      if (merged.some((page) => page.check === 'failed')) {
+      if (merged.some((page) => !CHECKED.includes(page.check) && page.check !== 'skipped')) {
         throw new AppError(
           'Nie udało się odczytać obrazu stron, a sam plik zawiera za mało tekstu (to zapewne skan). ' +
-            'Usługa rozpoznawania tekstu chwilowo nie odpowiada. Spróbuj ponownie za chwilę.',
+            'Usługa rozpoznawania tekstu nie odpowiedziała albo zwróciła niepełny wynik. Spróbuj ponownie za chwilę.',
           true,
         );
       }

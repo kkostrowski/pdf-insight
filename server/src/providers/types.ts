@@ -24,6 +24,16 @@ export class ProviderError extends Error {
   }
 }
 
+/**
+ * Wynik rozpoznania jednej strony. Cztery różne sytuacje, których nie wolno mylić:
+ *  - read: usługa odczytała treść (bloki w kolejności czytania),
+ *  - empty: usługa skończyła poprawnie i nie podała żadnej treści,
+ *  - incomplete: odpowiedź została ucięta, więc nie wolno jej ufać,
+ *  - failed: usługa zgłosiła błąd w treści odpowiedzi albo nie oddała tej strony.
+ */
+export type OcrPageOutcome =
+  { status: 'read'; blocks: OcrBlock[] } | { status: 'empty' | 'incomplete' | 'failed' };
+
 /** Dostawca OCR: z obrazu strony robi listę bloków we wspólnym formacie aplikacji. */
 export interface OcrProvider {
   /** Nazwa do dziennika i komunikatów. */
@@ -31,12 +41,11 @@ export interface OcrProvider {
   /** Czy dostawca ma komplet ustawień (klucz API). */
   readonly ready: boolean;
   /**
-   * Rozpoznaje jedną stronę (obraz JPEG).
-   * Zwraca bloki w kolejności czytania; pustą listę, gdy nic nie odczytał.
-   * Błąd usługi (sieć, przeciążenie) zgłasza wyjątkiem. "signal" przerywa wywołanie
+   * Rozpoznaje jedną stronę (obraz JPEG) i mówi wprost, jak to się skończyło.
+   * Błąd połączenia albo kod błędu HTTP zgłasza wyjątkiem. "signal" przerywa wywołanie
    * po upływie czasu albo gdy klient zrezygnował.
    */
-  recognize(jpeg: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<OcrBlock[]>;
+  recognize(jpeg: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<OcrPageOutcome>;
 }
 
 /** Dostawca modelu językowego: dostaje rozmowę, zwraca odpowiedź w postaci tekstu JSON. */

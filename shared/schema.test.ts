@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasEnoughContent } from './limits';
+import { hasEnoughContent, OCR_PAGES_PER_REQUEST } from './limits';
 import {
   AnalysisSchema,
   CheckSchema,
@@ -7,6 +7,8 @@ import {
   isRealDate,
   ModelResponseSchema,
   NumbersSchema,
+  OcrRequestSchema,
+  OcrResponseSchema,
   type ModelResponse,
 } from './schema';
 
@@ -312,6 +314,18 @@ describe('AnalysisSchema (końcowy eksport)', () => {
     const parsed = AnalysisSchema.parse(example);
     expect(parsed.discrepancies).toEqual([]);
     expect(parsed.meta.pagesOcrFailed).toEqual([]);
+    expect(parsed.meta.pageChecks).toEqual([]);
+  });
+
+  it('przyjmuje stan każdej strony i odrzuca nieznany status', () => {
+    const withChecks = (check: string) => ({
+      ...example,
+      meta: { ...example.meta, pageChecks: [{ page: 1, source: 'none', check }] },
+    });
+    for (const check of ['compared', 'empty', 'unconfirmed', 'incomplete', 'failed', 'skipped']) {
+      expect(AnalysisSchema.safeParse(withChecks(check)).success, check).toBe(true);
+    }
+    expect(AnalysisSchema.safeParse(withChecks('ok')).success).toBe(false);
   });
 
   it('wymaga co najmniej dwóch źródeł każdej rozbieżności', () => {
@@ -354,5 +368,31 @@ describe('isRealDate', () => {
     expect(isRealDate('2026-13-01')).toBe(false);
     expect(isRealDate('2026-04-31')).toBe(false);
     expect(isRealDate('2025-5-15')).toBe(false);
+  });
+});
+
+describe('rozmowa z serwerem o odczycie obrazu stron', () => {
+  const block = { type: 'text', box: [0, 0, 10, 10], text: 'x' };
+
+  it('przyjmuje odpowiedź z dokładnym statusem strony i odrzuca nieznany status', () => {
+    const page = (status: string) => ({ pages: [{ page: 1, ok: false, status, blocks: [] }] });
+    for (const status of ['read', 'empty', 'incomplete', 'failed']) {
+      expect(OcrResponseSchema.safeParse(page(status)).success, status).toBe(true);
+    }
+    expect(OcrResponseSchema.safeParse(page('maybe')).success).toBe(false);
+  });
+
+  it('przyjmuje odpowiedź starszego serwera, bez pola "status"', () => {
+    const old = { pages: [{ page: 1, ok: true, blocks: [block] }] };
+    expect(OcrResponseSchema.parse(old).pages[0].status).toBeUndefined();
+  });
+
+  it('serwer sam pilnuje liczby stron w jednym żądaniu', () => {
+    const pages = (count: number) => ({
+      pages: Array.from({ length: count }, (_, at) => ({ page: at + 1, image: 'A'.repeat(100) })),
+    });
+    expect(OcrRequestSchema.safeParse(pages(OCR_PAGES_PER_REQUEST)).success).toBe(true);
+    expect(OcrRequestSchema.safeParse(pages(OCR_PAGES_PER_REQUEST + 1)).success).toBe(false);
+    expect(OcrRequestSchema.safeParse(pages(0)).success).toBe(false);
   });
 });

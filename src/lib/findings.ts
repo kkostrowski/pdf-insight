@@ -19,10 +19,13 @@ function pagesLabel(pages: number[]): string {
 /** To, co aplikacja ustaliła o przebiegu analizy; z tego powstają ostrzeżenia. */
 export interface FindingFacts {
   totalPages: number;
-  /** Strony z tekstem niewidocznym, nieodczytane, bez OCR (awaria), z obrazu, nieporównane. */
+  /** Strony z tekstem niewidocznym, nieodczytane, z obrazu, nieporównane. */
   hiddenPages: number[];
   unreadable: number[];
-  ocrFailed: number[];
+  /** Dlaczego każda z nieodczytanych stron nie ma treści (status porównania z obrazem). */
+  unreadableWhy: Array<{ page: number; check: MergedPage['check'] }>;
+  /** Strony z tekstem z pliku, których nie porównano z obrazem, z podziałem na przyczynę. */
+  ocrTrouble: { failed: number[]; incomplete: number[]; unconfirmed: number[] };
   imagePages: number[];
   notCompared: number[];
   /** Strony, na których liczby w tekście i na obrazie się różnią. */
@@ -43,13 +46,44 @@ export interface FindingFacts {
   unsupported: number[];
 }
 
+/**
+ * Wyjaśnia, dlaczego strony bez treści nie zostały odczytane. Każda przyczyna prowadzi
+ * do innej rady, więc nie zlewamy ich w jedno "nie odczytano".
+ */
+function unreadableReasons(why: FindingFacts['unreadableWhy']): string {
+  const of = (check: MergedPage['check']) =>
+    why.filter((entry) => entry.check === check).map((entry) => entry.page);
+  const parts: string[] = [];
+  if (of('failed').length > 0) {
+    parts.push(`Usługa odczytu obrazu nie odpowiedziała (${pagesLabel(of('failed'))}).`);
+  }
+  if (of('incomplete').length > 0) {
+    parts.push(`Odpowiedź usługi odczytu obrazu została ucięta (${pagesLabel(of('incomplete'))}).`);
+  }
+  if (of('unconfirmed').length > 0) {
+    parts.push(
+      `Usługa odczytu obrazu nie zwróciła treści, a aplikacja nie potwierdziła, że strona jest pusta (${pagesLabel(of('unconfirmed'))}).`,
+    );
+  }
+  if (of('skipped').length > 0) {
+    parts.push(
+      `Strony bez tekstu w pliku nie zmieściły się w limicie odczytu obrazu (${pagesLabel(of('skipped'))}).`,
+    );
+  }
+  if (why.some((entry) => entry.check !== 'skipped')) {
+    parts.push('Uruchom analizę ponownie: odczyt obrazu strony czasem udaje się za drugim razem.');
+  }
+  return parts.join(' ');
+}
+
 /** Zamienia ustalenia o przebiegu analizy na listę ostrzeżeń i informacji dla użytkownika. */
 export function buildFindings(facts: FindingFacts): Finding[] {
   const {
     totalPages,
     hiddenPages,
     unreadable,
-    ocrFailed,
+    unreadableWhy,
+    ocrTrouble,
     imagePages,
     notCompared,
     diffPages,
@@ -91,16 +125,29 @@ export function buildFindings(facts: FindingFacts): Finding[] {
       type: 'unreadable_pages',
       severity: 'warning',
       title: 'Części dokumentu nie udało się odczytać',
-      description: `Nie odczytano: ${pagesLabel(unreadable)}. Wynik nie obejmuje tych stron. Uruchom analizę ponownie: odczyt obrazu strony czasem udaje się za drugim razem.`,
+      description: `Nie odczytano: ${pagesLabel(unreadable)}. Wynik nie obejmuje tych stron. ${unreadableReasons(unreadableWhy)}`,
       pages: unreadable,
     });
   }
+  const ocrFailed = [
+    ...ocrTrouble.failed,
+    ...ocrTrouble.incomplete,
+    ...ocrTrouble.unconfirmed,
+  ].sort((a, b) => a - b);
   if (ocrFailed.length > 0) {
+    const reasons = [
+      ocrTrouble.failed.length > 0 &&
+        `usługa odczytu obrazu nie odpowiedziała (${pagesLabel(ocrTrouble.failed)})`,
+      ocrTrouble.incomplete.length > 0 &&
+        `odpowiedź usługi została ucięta (${pagesLabel(ocrTrouble.incomplete)})`,
+      ocrTrouble.unconfirmed.length > 0 &&
+        `usługa nie zwróciła treści, choć plik ma tu tekst (${pagesLabel(ocrTrouble.unconfirmed)})`,
+    ].filter(Boolean);
     findings.push({
       type: 'ocr_failed',
       severity: 'warning',
       title: 'Nie udało się porównać stron z obrazem',
-      description: `Usługa odczytu obrazu nie odpowiedziała: ${pagesLabel(ocrFailed)}. Użyto samego tekstu zapisanego w pliku, więc treść widoczna tylko na obrazie (skan, pieczęć, zdjęcie) mogła zostać pominięta, a kontrola tekstu niewidocznego jest niepełna. Uruchom analizę ponownie.`,
+      description: `Przyczyna: ${reasons.join('; ')}. Użyto samego tekstu zapisanego w pliku, więc treść widoczna tylko na obrazie (skan, pieczęć, zdjęcie) mogła zostać pominięta, a kontrola tekstu niewidocznego jest niepełna. Uruchom analizę ponownie.`,
       pages: ocrFailed,
     });
   }

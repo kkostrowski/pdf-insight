@@ -1,4 +1,4 @@
-import type { OcrBlock, PageSource } from '../../shared/schema';
+import type { OcrBlock, PageCheck, PageSource } from '../../shared/schema';
 
 /**
  * Jeden kawałek tekstu odczytany z PDF (zwykle słowo lub kilka słów).
@@ -21,13 +21,19 @@ export interface NativePiece {
 export interface NativePage {
   page: number;
   pieces: NativePiece[];
+  /**
+   * Czy na narysowanej stronie cokolwiek widać. Ustawiane przy rysowaniu strony;
+   * brak wartości oznacza, że strony nie rysowano, więc tego nie wiemy.
+   */
+  hasInk?: boolean;
 }
 
 /**
- * Odczyt OCR jednej strony: lista bloków (pusta, gdy OCR nic nie zobaczył),
- * 'failed' (usługa zawiodła) albo 'skipped' (strony celowo nie wysłano).
+ * Odczyt OCR jednej strony: lista bloków (pusta, gdy usługa poprawnie odpowiedziała, że nic
+ * nie widzi), 'incomplete' (odpowiedź ucięta), 'failed' (usługa zawiodła)
+ * albo 'skipped' (strony celowo nie wysłano).
  */
-export type OcrRead = OcrBlock[] | 'failed' | 'skipped';
+export type OcrRead = OcrBlock[] | 'incomplete' | 'failed' | 'skipped';
 
 /** Strona po połączeniu tekstu z PDF z odczytem obrazu (OCR). */
 export interface MergedPage {
@@ -35,11 +41,8 @@ export interface MergedPage {
   /** Tekst, który idzie do modelu AI. */
   text: string;
   source: PageSource;
-  /**
-   * Czy stronę porównano z odczytem obrazu: 'compared' = tak, 'failed' = OCR zawiódł,
-   * 'skipped' = strony nie wysłano do OCR (limit stron w długim dokumencie).
-   */
-  check: 'compared' | 'failed' | 'skipped';
+  /** Wynik porównania z odczytem obrazu; znaczenie wartości opisuje PAGE_CHECKS w schemacie. */
+  check: PageCheck;
   /** Ile wierszy tekstu było w pliku, ale nie widać ich na stronie (pominięte). */
   hiddenLines: number;
   /** Opis różnicy w liczbach między tekstem a obrazem albo null, gdy są zgodne. */

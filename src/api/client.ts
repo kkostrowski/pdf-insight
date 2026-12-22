@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { OCR_BATCH_CHARS } from '../../shared/limits';
+import { OCR_BATCH_CHARS, OCR_PAGES_PER_REQUEST } from '../../shared/limits';
 import {
   AnalyzeResponseSchema,
   ApiErrorSchema,
@@ -73,14 +73,20 @@ async function post<T>(
 }
 
 /**
- * Dzieli listę na paczki, których łączny rozmiar nie przekracza "maxSize".
- * Element większy niż cały limit dostaje własną paczkę.
+ * Dzieli listę na paczki, których łączny rozmiar nie przekracza "maxSize", a liczba
+ * elementów "maxCount". Element większy niż cały limit dostaje własną paczkę.
  */
-export function batchBySize<T>(items: T[], sizeOf: (item: T) => number, maxSize: number): T[][] {
+export function batchBySize<T>(
+  items: T[],
+  sizeOf: (item: T) => number,
+  maxSize: number,
+  maxCount = Infinity,
+): T[][] {
   const batches: T[][] = [];
   let size = 0;
   for (const item of items) {
-    if (batches.length === 0 || size + sizeOf(item) > maxSize) {
+    const last = batches[batches.length - 1];
+    if (!last || size + sizeOf(item) > maxSize || last.length >= maxCount) {
       batches.push([]);
       size = 0;
     }
@@ -91,8 +97,8 @@ export function batchBySize<T>(items: T[], sizeOf: (item: T) => number, maxSize:
 }
 
 /**
- * Wysyła obrazy stron do rozpoznania (OCR), w paczkach o ograniczonym rozmiarze,
- * żeby żadne żądanie nie przekroczyło limitu serwera. Zwraca wyniki stron z paczek,
+ * Wysyła obrazy stron do rozpoznania (OCR), w paczkach o ograniczonym rozmiarze i liczbie
+ * stron, żeby żadne żądanie nie przekroczyło limitu serwera. Zwraca wyniki stron z paczek,
  * które się powiodły. Strony z nieudanej paczki po prostu nie mają wyniku, a wywołujący
  * oznacza je jako nieporównane z obrazem. Rezygnację użytkownika i przekroczony limit
  * żądań przekazujemy dalej jako błąd.
@@ -101,7 +107,12 @@ export async function postOcr(
   pages: Array<{ page: number; image: string }>,
   signal: AbortSignal,
 ): Promise<OcrPageResult[]> {
-  const batches = batchBySize(pages, (page) => page.image.length, OCR_BATCH_CHARS);
+  const batches = batchBySize(
+    pages,
+    (page) => page.image.length,
+    OCR_BATCH_CHARS,
+    OCR_PAGES_PER_REQUEST,
+  );
   const outcomes = await Promise.allSettled(
     batches.map((batch) => post('/ocr', { pages: batch }, OcrResponseSchema, signal)),
   );

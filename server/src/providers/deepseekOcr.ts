@@ -1,6 +1,6 @@
 import type { OcrBlock } from '../../../shared/schema';
 import { config } from '../config';
-import { ProviderError, type OcrProvider } from './types';
+import { ProviderError, type OcrPageOutcome, type OcrProvider } from './types';
 
 // Adapter OCR dla usługi DeepSeek.
 // To jedyny plik, który zna adres tej usługi i format jej odpowiedzi. Na zewnątrz oddaje
@@ -60,6 +60,50 @@ export function parseDeepseekBlocks(raw: string): OcrBlock[] {
   return text ? [{ type: 'text', box: [0, 0, 1000, 1000], text }] : [];
 }
 
+/** Czy wartość jest obiektem (a nie np. liczbą, tekstem albo null). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Zamienia odpowiedź DeepSeek na wynik każdej z "expected" wysłanych stron, w kolejności
+ * wysłania. Działa dla jednego obrazu i dla pliku wielostronicowego.
+ *
+ * Usługa po rozpoczęciu rozpoznawania zawsze odpowiada kodem 200, także gdy coś poszło źle.
+ * Dlatego każdą stronę oceniamy osobno:
+ *  - obiekt "error" albo brak listy stron: żadna strona nie jest odczytana,
+ *  - strony szukamy po polu "index" (numeracja od 0). Brak strony, numer spoza zakresu
+ *    albo powtórzony numer to błąd tej strony, a nie "pusta strona",
+ *  - "finish_reason" inne niż "stop" oznacza, że tekst jest ucięty,
+ *  - dopiero poprawnie zakończona strona bez tekstu jest wynikiem "pustym".
+ */
+export function readDeepseekResponse(data: unknown, expected: number): OcrPageOutcome[] {
+  const outcomes: OcrPageOutcome[] = Array.from({ length: expected }, () => ({ status: 'failed' }));
+  if (!isRecord(data) || data.error || !Array.isArray(data.pages)) return outcomes;
+
+  const pages = data.pages.filter(isRecord);
+  // Starsze odpowiedzi dla pojedynczego obrazu nie miały pola "index": wtedy liczy się kolejność.
+  const numbered = pages.some((page) => page.index !== undefined);
+  const seen = new Map<number, number>();
+  pages.forEach((page, position) => {
+    const index = numbered ? page.index : position;
+    if (typeof index === 'number') seen.set(index, (seen.get(index) ?? 0) + 1);
+  });
+
+  pages.forEach((page, position) => {
+    const index = numbered ? page.index : position;
+    if (typeof index !== 'number' || !Number.isInteger(index)) return;
+    if (index < 0 || index >= expected || seen.get(index) !== 1) return;
+    if (page.finish_reason === 'length') {
+      outcomes[index] = { status: 'incomplete' };
+    } else if (page.finish_reason === 'stop') {
+      const blocks = parseDeepseekBlocks(typeof page.text === 'string' ? page.text : '');
+      outcomes[index] = blocks.length > 0 ? { status: 'read', blocks } : { status: 'empty' };
+    }
+  });
+  return outcomes;
+}
+
 export const deepseekOcr: OcrProvider = {
   name: 'deepseek-ocr',
   ready: Boolean(config.deepseekApiKey),
@@ -82,14 +126,6 @@ export const deepseekOcr: OcrProvider = {
         response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status);
       throw new ProviderError(`OCR HTTP ${response.status}`, permanent);
     }
-
-    const data = (await response.json()) as {
-      error?: unknown;
-      pages?: Array<{ text?: string; finish_reason?: string }>;
-    };
-    const page = data.pages?.[0];
-    // "length" oznacza, że tekst strony został ucięty, więc nie wolno mu ufać.
-    if (data.error || !page || page.finish_reason !== 'stop') return [];
-    return parseDeepseekBlocks(page.text ?? '');
+    return readDeepseekResponse(await response.json(), 1)[0];
   },
 };

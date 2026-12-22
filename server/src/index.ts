@@ -55,11 +55,23 @@ async function handleOcr(
   const results = await Promise.all(
     parsed.data.pages.map(async ({ page, image }) => ({ page, ...(await ocrPage(image, gone)) })),
   );
+  // "ok" zostaje dla starszej wersji strony: prawda tylko wtedy, gdy usługa poprawnie
+  // odpowiedziała (treścią albo pustą stroną). Nowa wersja czyta dokładniejsze "status".
+  const count = (status: string) => results.filter((result) => result.status === status).length;
   return {
-    body: { pages: results.map(({ page, ok, blocks }) => ({ page, ok, blocks })) },
+    body: {
+      pages: results.map(({ page, status, blocks }) => ({
+        page,
+        status,
+        ok: status === 'read' || status === 'empty',
+        blocks,
+      })),
+    },
     info: {
       pages: results.length,
-      failed: results.filter((result) => !result.ok).length,
+      empty: count('empty'),
+      incomplete: count('incomplete'),
+      failed: count('failed'),
       retries: results.reduce((sum, result) => sum + result.attempts - 1, 0),
     },
   };
@@ -84,7 +96,7 @@ async function handleAnalyze(
   if (!hasEnoughContent(pages.map((page) => page.text).join(' '))) {
     throw new HttpError(422, 'TOO_SHORT', 'W dokumencie jest za mało treści do analizy.');
   }
-  // Liczymy pytania do modelu: zwykły dokument to 3, każde ponad to ponowienie po złej odpowiedzi.
+  // Liczymy pytania do modelu: zwykły dokument to 4, każde ponad to ponowienie po złej odpowiedzi.
   let calls = 0;
   const { result, chunks } = await analyzePages(pages, (messages, reasoning) => {
     calls++;

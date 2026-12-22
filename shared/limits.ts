@@ -7,8 +7,22 @@ export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 /** Najwięcej stron w jednym dokumencie. */
 export const MAX_PAGES = 300;
 
-/** Najwięcej stron wysyłanych do rozpoznawania obrazu (OCR) w jednej analizie. */
-export const MAX_OCR_PAGES = 20;
+// Odczyt obrazu stron (OCR) ma cztery osobne granice. Każdą można zmienić niezależnie:
+//  - ile stron dokumentu w ogóle trafia do OCR (OCR_PAGES_PER_ANALYSIS),
+//  - ile stron mieści jedno żądanie do serwera (OCR_PAGES_PER_REQUEST),
+//  - ile danych mieści jedno żądanie (OCR_BATCH_CHARS, niżej),
+//  - ile stron serwer rozpoznaje naraz (ustawienie serwera ocrConcurrency).
+
+/**
+ * Najwięcej stron jednego dokumentu wysyłanych do OCR. To granica obecnej wersji, nie cel:
+ * każda strona to osobne rozpoznanie u dostawcy, a serwer prowadzi ich kilkanaście naraz,
+ * więc bez tej granicy długi dokument nie zmieściłby się w 30 sekundach. Strony ponad limit
+ * mają w wyniku wyraźny status "nieporównana z obrazem".
+ */
+export const OCR_PAGES_PER_ANALYSIS = 20;
+
+/** Najwięcej stron w jednym żądaniu do serwera. Serwer sam odrzuca dłuższe listy. */
+export const OCR_PAGES_PER_REQUEST = 20;
 
 /** Najwięcej znaków tekstu w jednej analizie. Powyżej zwracamy błąd zamiast po cichu ucinać. */
 export const MAX_TEXT_CHARS = 600_000;

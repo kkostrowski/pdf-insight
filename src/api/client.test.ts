@@ -16,4 +16,8 @@ describe('batchBySize', () => {
     expect(batchBySize([1, 2, 3], size, 10)).toEqual([[1, 2, 3]]);
     expect(batchBySize([], size, 10)).toEqual([]);
   });
+
+  it('pilnuje też liczby elementów w paczce', () => {
+    expect(batchBySize([1, 1, 1, 1, 1], size, 100, 2)).toEqual([[1, 1], [1, 1], [1]]);
+  });
 });
