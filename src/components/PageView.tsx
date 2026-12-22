@@ -187,7 +187,13 @@ export function PageView({
       : 60 + index * 62;
 
   return (
-    <div className="scroller" ref={scroller} tabIndex={0} aria-label={`Strona ${page} dokumentu`}>
+    <div
+      className="scroller"
+      ref={scroller}
+      role="group"
+      tabIndex={0}
+      aria-label={`Strona ${page} dokumentu`}
+    >
       <div className="book" style={{ width: `${zoom}%` }} onMouseLeave={onLeave}>
         <div className="sheet" ref={sheet} style={{ aspectRatio: String(1 / ratio) }}>
           <canvas key={page} ref={canvas} />
