@@ -349,7 +349,7 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
               <b>
                 {scope.compared.length} z {scope.total}
               </b>{' '}
-              stron porównanych z obrazem
+              {scope.total === 1 ? 'strony porównanej' : 'stron porównanych'} z obrazem
             </span>
             {scope.blank.length > 0 && (
               <span>

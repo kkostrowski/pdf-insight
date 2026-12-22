@@ -4,33 +4,33 @@ Aplikacja webowa, która wczytuje dokument PDF i zwraca krótkie podsumowanie (3
 
 **Demo:** https://kkostrowski.github.io/pdf-insight/
 
-![Wynik analizy przykładowej oferty](docs/screenshot.png)
+![Wynik analizy przykładowej oferty: dane po lewej, dokument z zaznaczonym źródłem po prawej](docs/screenshot.png)
 
 Zadanie rekrutacyjne na stanowisko Vibe Coder. Sposób pracy z AI opisuje [AI_LOG.md](AI_LOG.md).
 
 ## Co potrafi
 
-| Wymaganie              | Realizacja                                                                                                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F-01 Wgrywanie         | Przeciągnij i upuść albo przycisk wyboru pliku. Tylko PDF do 10 MB: plik musi mieć rozszerzenie `.pdf` albo typ `application/pdf`, a jego treść musi zaczynać się sygnaturą `%PDF-`.  |
-| F-02 Tekst             | pdf.js w przeglądarce, w osobnym wątku (worker).                                                                                                                                      |
-| F-03 Podsumowanie      | 3–5 zdań w języku dokumentu. Liczby z podsumowania są porównywane z treścią dokumentu.                                                                                                |
-| F-04 Dane strukturalne | Schemat z briefu, walidowany przez Zod na serwerze i ponownie w przeglądarce, zanim cokolwiek zostanie pokazane.                                                                      |
-| F-05 Wynik             | Czytelny widok, podgląd JSON, kopiowanie, pobranie pliku `.json` (ten sam obiekt co w podglądzie).                                                                                    |
-| F-06 Stany             | Ekran startowy, postęp z prawdziwymi etapami i anulowaniem, błąd z ponowieniem.                                                                                                       |
-| F-07 Demo              | GitHub Pages, wdrażane przez GitHub Actions.                                                                                                                                          |
-| F-08 Długie dokumenty  | Powyżej 90 tys. znaków: podział na fragmenty na granicach stron, najwyżej 4 fragmenty naraz, scalenie list w kodzie, osobne podsumowanie.                                             |
-| F-09 Historia          | Ostatnie 10 analiz w `localStorage`, z możliwością wyczyszczenia.                                                                                                                     |
-| F-10 Skany (OCR)       | Strony bez warstwy tekstowej są odczytywane z obrazu.                                                                                                                                 |
-| Dodatek                | Rozbieżności w treści: miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis zmienia wcześniejszy, oraz terminy, które program sam przelicza z reguły. |
+| Wymaganie              | Realizacja                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| F-01 Wgrywanie         | Przeciągnij i upuść albo przycisk wyboru pliku. Tylko PDF do 10 MB: plik musi mieć rozszerzenie `.pdf` albo typ `application/pdf`, a jego treść musi zaczynać się sygnaturą `%PDF-`.                                           |
+| F-02 Tekst             | pdf.js w przeglądarce, w osobnym wątku (worker).                                                                                                                                                                               |
+| F-03 Podsumowanie      | 3–5 zdań w języku dokumentu. Liczby z podsumowania są porównywane z treścią dokumentu.                                                                                                                                         |
+| F-04 Dane strukturalne | Schemat z briefu, walidowany przez Zod na serwerze i ponownie w przeglądarce, zanim cokolwiek zostanie pokazane.                                                                                                               |
+| F-05 Wynik             | Dane po lewej, dokument po prawej. Przycisk „Pobierz JSON” jest w Przeglądzie, podgląd JSON z kopiowaniem na końcu (ten sam obiekt co w pliku). Najechanie na kwotę, datę albo nazwę pokazuje jej źródło na stronie dokumentu. |
+| F-06 Stany             | Ekran startowy, postęp z prawdziwymi etapami i anulowaniem, błąd z ponowieniem. Wynik nie czeka na podgląd dokumentu: gdy podgląd się nie otworzy, dane i eksport działają dalej.                                              |
+| F-07 Demo              | GitHub Pages, wdrażane przez GitHub Actions.                                                                                                                                                                                   |
+| F-08 Długie dokumenty  | Powyżej 90 tys. znaków: podział na fragmenty na granicach stron, najwyżej 4 fragmenty naraz, scalenie list w kodzie, osobne podsumowanie.                                                                                      |
+| F-09 Historia          | Ostatnie 10 analiz w `localStorage`, z możliwością wyczyszczenia. Historia przechowuje sam wynik, bez pliku PDF, więc wynik z historii otwiera się bez podglądu dokumentu.                                                     |
+| F-10 Skany (OCR)       | Strony bez warstwy tekstowej są odczytywane z obrazu. Wynik podaje stan każdej strony: porównana z obrazem, pusta, niepotwierdzona, odpowiedź ucięta, awaria usługi albo pominięta.                                            |
+| Dodatek                | Rozbieżności w treści: miejsca, w których dokument mówi o tej samej sprawie co innego albo późniejszy zapis zmienia wcześniejszy, oraz terminy, które program sam przelicza z reguły.                                          |
 
 ### Pola dodane do schematu z briefu
 
 Brief pozwala dodawać pola. Żadnego pola z briefu nie usunąłem.
 
 - `amounts[]` i `dates[]`: `id` (np. `a3`, `d7`), `quote` (dosłowny cytat z dokumentu), `sourcePage`, `sourceType` (tekst, obraz albo oba), `verified` (wynik kontroli wartości w kodzie) i `contextIssue` (zastrzeżenie do opisu pozycji albo `null`).
-- `discrepancies[]`: `id`, rodzaj (`conflict`, `amendment`, `approximation`, `reading_error`, `deadline`), waga (`severity`), status (`needs_review` albo `information`), `subject`, opis, co najmniej dwa źródła (strona i cytat), `related` (identyfikatory powiązanych kwot i dat) oraz `calculation` (wynik wyliczenia programu z podstawą i założeniami; tylko przy terminach).
-- `meta`: wersja schematu (`1.2`), czas i tryb analizy, model, listy stron odczytanych z obrazu, porównanych, pominiętych i takich, przy których OCR zawiódł, `consistencyCheck` (jak daleko doszła kontrola spójności) i `omitted` (ile pozycji pominięto i z jakiego powodu).
+- `discrepancies[]`: `id`, rodzaj (`conflict`, `amendment`, `approximation`, `reading_error`, `deadline`), waga (`severity`), pewność (`certainty`: `confirmed`, `possible` albo `null` dla zwykłego powiązania), status (`needs_review` albo `information`), `subject`, opis, co najmniej dwa źródła (strona i cytat), `related` (identyfikatory powiązanych kwot i dat) oraz `calculation` (wynik wyliczenia programu z podstawą i założeniami; tylko przy terminach).
+- `meta`: wersja schematu (`1.3`), czas od wybrania pliku do gotowego wyniku, tryb analizy, model, listy stron odczytanych z obrazu, porównanych, pominiętych i takich, przy których OCR zawiódł, `pageChecks` (stan każdej strony z osobna: skąd jest jej treść i jak skończyło się porównanie z obrazem), `consistencyCheck` (jak daleko doszła kontrola spójności) i `omitted` (ile pozycji pominięto i z jakiego powodu).
 - `findings[]`: ostrzeżenia i informacje o przebiegu analizy.
 
 Wynik zapisany przez starszą wersję (bez tych pól) nadal otwiera się z historii.
@@ -49,15 +49,19 @@ Przeglądarka (GitHub Pages)                    Serwer (VPS, Node)            Do
                          ◄── sprawdzony JSON ─          (4 pytania równolegle)
 5. kontrola kwot i dat z treścią,
    walidacja schematem, widok
+6. podgląd dokumentu: pdf.js rysuje
+   stronę, zaznaczenia z danych z kroku 5
 ```
+
+Krok 6 niczego nie wysyła. Najechanie na pozycję nie pyta serwera ani modelu: położenie cytatu na stronie wylicza przeglądarka z tekstu odczytanego w kroku 1 i bloków z kroku 2.
 
 Klucz API istnieje wyłącznie na serwerze, w pliku poza repozytorium. Do kodu strony trafia tylko adres backendu (`VITE_API_URL`).
 
 ### Struktura
 
 ```
-src/components/   widoki: wgrywanie, postęp, wynik, błąd, historia
-src/lib/          logika w przeglądarce: pdf.js, scalanie, kontrola, historia, formatowanie
+src/components/   widoki: start, postęp, błąd, historia, wynik (ResultPanel) i podgląd dokumentu (Reader, PageView)
+src/lib/          logika w przeglądarce: pdf.js, scalanie, kontrola, położenie cytatów, historia, formatowanie
 src/api/          klient backendu (fetch + walidacja odpowiedzi)
 shared/           schematy Zod i limity wspólne dla przeglądarki i serwera
 server/src/       backend: routing, limity, prompt, ponowienia
@@ -94,7 +98,13 @@ Liczby są porównywane w całości („6320” nie pasuje do „163 200”), a 
 
 **Terminy liczy program, nie model.** W testach porównawczych dwa różne modele zapisywały w notatce, że termin z reguły („14 dni od zawarcia umowy”) nie zgadza się z datą wydrukowaną w innym miejscu, po czym oceniały parę jako zgodną. Dlatego terminy mają osobne pytanie, w którym model niczego nie ocenia: wskazuje tylko zapis reguły, datę zdarzenia, od którego biegnie termin, i datę podaną wprost. Kod sprawdza wszystkie trzy cytaty, sam dolicza okres i zgłasza różnicę. Wyliczona data trafia do pola `calculation` razem z podstawą i założeniami, a nie na listę dat dokumentu, bo dokument jej nie zawiera. Aplikacja nie rozstrzyga, który zapis obowiązuje.
 
-**Wynik mówi, czego nie sprawdził.** Plik JSON zawiera wszystkie potwierdzone rozbieżności; limit ośmiu pozycji dotyczy tylko ekranu i ma przycisk „Pokaż pozostałe”. Pozycje wymagające sprawdzenia są pokazane nad podsumowaniem, z odnośnikami do cytatów, a kwoty i daty, których dotyczą, mają w tabelach odnośnik do rozbieżności. Pole `meta.consistencyCheck` podaje stan kontroli (`completed`, `partial`, `skipped`, `timeout`), liczbę porównanych par, liczbę par, w których model pominął cytat, liczbę przeliczonych terminów i liczbę wskazań odrzuconych przez kod. Pole `meta.omitted` rozdziela pominięte kwoty i daty na: spoza dokumentu, niebędące kwotą, niepełne i powtórzone. Zmiana wprowadzona aneksem ma status „informacja”, a nie „błąd”. Nie ma ręcznego oznaczania pozycji jako załatwionej: aplikacja wskazuje miejsca do sprawdzenia i na tym kończy.
+**Pusta strona to nie to samo co nieudany odczyt.** Usługa OCR potrafi odpowiedzieć kodem sukcesu, a mimo to nie oddać treści: bo zgłosiła błąd w treści odpowiedzi, bo odpowiedź została ucięta, bo strony zabrakło na liście albo bo naprawdę nic na niej nie ma. Adapter dostawcy rozróżnia te sytuacje i oddaje jeden z czterech wyników: odczytana, pusta, ucięta, awaria. Serwer ponawia wszystko poza „odczytana” i przekazuje status dalej. Przeglądarka uznaje stronę za pustą tylko wtedy, gdy zgadzają się trzy rzeczy: plik nie ma tam tekstu, OCR nic nie zobaczył i na narysowanej stronie nie ma pikseli innych niż tło. W każdym innym razie strona dostaje status „niepotwierdzona”, „ucięta” albo „awaria” i trafia do ostrzeżeń z numerem. Tylko „porównana” i „pusta” liczą się jako sprawdzone, a ekran nie ogłasza pełnej kontroli, gdy choć jedna strona ma inny status. Format wielostronicowej odpowiedzi dostawcy (lista stron z numerami od zera, powtórzenia, braki, znacznik ucięcia) jest już obsłużony w adapterze i ma testy, żeby późniejsze wysyłanie wielu stron jednym żądaniem nie wymagało zmian w reszcie kodu.
+
+**Źródło widać w dokumencie.** Po prawej stronie wyniku jest dokument. Najechanie kursorem albo fokus klawiatury na kwocie, dacie, ostrzeżeniu czy nazwie przewija go do właściwego miejsca i zaznacza cytat; kliknięcie zatrzymuje podgląd, Esc go zwalnia. Rozbieżność dzieli podgląd na osobno przewijane wycinki, po jednym na każdą stronę, na której leży jej źródło. Od zaznaczonego miejsca prowadzą linie do powiązanych miejsc na tej samej stronie i odnośniki do innych stron; drugą stronę można otworzyć obok, w miejscu wyników. Zaznaczenie korzysta z tego samego dopasowania cytatu, które potwierdza wartości, więc nie pokaże miejsca, którego kontrola nie znalazła, i nigdy nie łączy niczego po samej liczbie: dwie takie same daty w różnych zdaniach mają dwa różne zaznaczenia. Powiązania pochodzą wyłącznie z identyfikatorów w wyniku (`related`). Na stronie-skanie znany jest tylko blok, w którym OCR odczytał cytat; zaznaczony jest wtedy cały blok i podgląd o tym mówi. Gdy miejsca nie da się wskazać, widać samą stronę i cytat, bez zgadywanego prostokąta. Podsumowanie nie ma odnośników, bo model nie podaje przy zdaniach źródeł, które dałoby się sprawdzić.
+
+**Dwa kolory, dwie pewności.** Waga i pewność to różne cechy. Czerwona jest tylko różnica, którą program sam wyliczył (termin z reguły inny niż data w dokumencie). Pomarańczowa jest możliwa niezgodność wskazana przez model: cytaty stoją w dokumencie, ale tego, czy mówią o tej samej sprawie, program nie umie sprawdzić. Zmiana warunków (aneks zmienia stawkę) i przybliżenie to zwykłe powiązanie zapisów: mają osobną listę i nie liczą się do rozbieżności. Możliwy błąd odczytu skanu stoi przy ostrzeżeniach o odczycie. Gdy rozbieżności nie ma, ekran podaje, ile par zapisów porównano; gdy kontrola się nie odbyła albo była częściowa, mówi to wprost. Nigdy nie zapewnia, że dokument jest spójny.
+
+**Wynik mówi, czego nie sprawdził.** Przegląd podaje, ile stron porównano z obrazem, ile odczytano ze skanu, ile zostało przy samym tekście z pliku i ilu nie udało się odczytać. Plik JSON zawiera wszystkie potwierdzone rozbieżności, a ekran pokazuje je po rozwinięciu wiersza z ich liczbą. Kwoty i daty, których dotyczą, mają w tabelach adnotację z nazwą rozbieżności. Pole `meta.consistencyCheck` podaje stan kontroli (`completed`, `partial`, `skipped`, `timeout`), liczbę porównanych par, liczbę par, w których model pominął cytat, liczbę przeliczonych terminów i liczbę wskazań odrzuconych przez kod. Pole `meta.omitted` rozdziela pominięte kwoty i daty na: spoza dokumentu, niebędące kwotą, niepełne i powtórzone. Zmiana wprowadzona aneksem ma status „informacja”, a nie „błąd”. Nie ma ręcznego oznaczania pozycji jako załatwionej: aplikacja wskazuje miejsca do sprawdzenia i na tym kończy.
 
 **Jedna ponowna próba.** Gdy odpowiedź modelu nie przechodzi walidacji, model dostaje opis błędu i jedną szansę na poprawę. Druga zła odpowiedź kończy się komunikatem błędu. Wyjątek: pojedyncza pozycja listy z pustym polem (model wpisuje `null`, gdy sam widzi, że w cytacie nie ma liczby) jest pomijana, a reszta odpowiedzi przechodzi zwykłą walidację. Bez tego około 2 analiz na 5 trwało dwa razy dłużej.
 
@@ -114,7 +124,7 @@ Liczby są porównywane w całości („6320” nie pasuje do „163 200”), a 
 
 ## Zmierzone wyniki
 
-Limit z briefu to 30 s na analizę. Pomiary na publicznym demo w obecnej wersji, w przeglądarce Chromium sterowanej automatem (Playwright). Czas całkowity liczę od wybrania pliku do pokazania wyniku: odczyt PDF, OCR, model i kontrola.
+Limit z briefu to 30 s na analizę. Pomiary na publicznym demo, w przeglądarce Chromium sterowanej automatem (Playwright). Czas całkowity liczę od wybrania pliku do pokazania wyniku: odczyt PDF, OCR, model i kontrola. Czasy w tabeli zmierzyłem przed zmianą interfejsu; nowy widok nie zmienia tego, co i kiedy jest wysyłane do serwera, a podgląd dokumentu otwiera się po pokazaniu wyniku. Pole `durationMs` w pliku obejmuje teraz także końcową kontrolę i walidację.
 
 | Dokument                                                | Czas całkowity                             |
 | ------------------------------------------------------- | ------------------------------------------ |
@@ -135,7 +145,9 @@ Rozbieżności w tych pięciu przebiegach: od 3 do 5 pozycji, łącznie 19. Przy
 
 Trzy przypadki z drugiego audytu (data potwierdzona mimo błędnego opisu, kwota z walutą sąsiedniej liczby, dwa cytaty z jednego zdania uznane za dwa źródła) odtworzyłem na poprzedniej wersji skryptem audytora, a po poprawkach każdy z nich daje wynik oczekiwany. W repozytorium odpowiadają im testy na zmyślonych danych.
 
-Sprawdzone ręcznie i automatem: plik inny niż PDF, plik ponad 10 MB, PDF z hasłem, PDF uszkodzony, dokument prawie pusty, niedostępny backend z udanym ponowieniem, awaria OCR dla dokumentu tekstowego (ostrzeżenie i przycisk ponowienia) i dla skanu (błąd z ponowieniem), przekroczony limit żądań, odpowiedź niezgodna ze schematem, anulowanie analizy i start kolejnej (spóźniona odpowiedź nie nadpisuje wyniku), otwarcie z historii wyniku zapisanego przez starszą wersję, zgodność pobranego pliku z podglądem JSON (także gdy rozbieżności jest więcej niż mieści ekran), odnośniki między rozbieżnościami a tabelami, obsługa klawiaturą, szerokość 360 px.
+Sprawdzone ręcznie i automatem: plik inny niż PDF, plik ponad 10 MB, PDF z hasłem, PDF uszkodzony, dokument prawie pusty, niedostępny backend z udanym ponowieniem, awaria OCR dla dokumentu tekstowego (ostrzeżenie i przycisk ponowienia) i dla skanu (błąd z ponowieniem), przekroczony limit żądań, odpowiedź niezgodna ze schematem, anulowanie analizy i start kolejnej (spóźniona odpowiedź nie nadpisuje wyniku), otwarcie z historii wyniku zapisanego przez starszą wersję, zgodność pobranego pliku z podglądem JSON, obsługa klawiaturą, szerokość 360 px.
+
+Nowy widok sprawdziłem automatem na zapisanych odpowiedziach serwera z wcześniejszych przebiegów (bez nowych płatnych wywołań), przy szerokości 1440 i 360 px: w 12-stronicowej umowie 60 z 61 wierszy tabel prowadziło do zaznaczonego cytatu, a jeden, bez cytatu, pokazywał samą stronę z wyjaśnieniem; żadne dwa wiersze z tą samą wartością nie wskazywały tego samego miejsca. Sprawdzone też: wycinki stron dla rozbieżności, zatrzymanie i zwolnienie podglądu, odnośniki do innych stron, drugi podgląd, cofanie, suwak z klawiatury, kolejność fokusu, skan (zaznaczony blok), dokument 60-stronicowy, wynik z historii bez pliku oraz trzy odpowiedzi OCR: awaria wszystkich stron, odpowiedź ucięta i pusta odpowiedź dla strony z tekstem. Żadna z nich nie daje statusu „porównana”.
 
 ## Uruchomienie lokalne
 
@@ -179,9 +191,10 @@ W repozytorium GitHub `VITE_API_URL` jest zmienną (Settings › Secrets and var
 - **Lista rozbieżności pochodzi od modelu i nie jest pełna.** Może pominąć sprzeczność i może zgłosić coś, co sprzecznością nie jest. Kod sprawdza, czy oba cytaty stoją w dwóch różnych miejscach dokumentu i czy porównanie ma sens formalny, a nie czy ocena jest słuszna. Ten sam dokument daje w kolejnych przebiegach różne listy; zdarzył się lokalny przebieg, w którym model nie wskazał żadnej pozycji. W około jednej czwartej par model pomija jeden z cytatów; takiej pary nie da się sprawdzić, więc odpada, a wynik podaje ich liczbę. Brak pozycji nie jest zapewnieniem, że dokument jest spójny. W długich dokumentach porównanie odbywa się w obrębie jednego fragmentu (status `partial`), więc różnica między odległymi częściami może zostać niezauważona.
 - **Terminy są przeliczane tylko w prostych przypadkach.** Reguła musi podawać okres liczbą (nie słownie), w dniach, tygodniach, miesiącach albo latach, a dokument musi drukować datę zdarzenia, od którego biegnie termin. Dni robocze nie są przeliczane, bo wymagają kalendarza świąt. Przyjęte założenie (dni kalendarzowe, liczone od dnia następnego po zdarzeniu) jest zapisane przy wyniku; to pomoc w znalezieniu miejsca do wyjaśnienia, a nie opinia prawna.
 - **Adnotacja „Opis do sprawdzenia” jest ostrożna.** Porównuje opis z częścią zdania, w której stoi wartość. Poprawny opis, który łączy informacje z dwóch miejsc dokumentu, też może ją dostać. Brak adnotacji nie dowodzi, że opis jest trafny: kod wyłapuje tylko obce daty i liczby w opisie, a nie błędne słowa.
-- **Nie ma podglądu strony z zaznaczeniami.** Odnośniki prowadzą między rozbieżnościami a tabelami kwot i dat oraz podają stronę i cytat, ale aplikacja nie otwiera strony PDF z podświetlonym fragmentem.
-- **OCR obejmuje do 20 stron dokumentu.** W dłuższych dokumentach najpierw idą strony z małą ilością tekstu (skany), potem kolejne od początku. Pozostałe strony są analizowane z samego tekstu PDF, bez rysowania strony, więc bez wykrywania treści niewidocznej; wynik wymienia te strony.
-- **Usługa OCR bywa zawodna.** W pomiarach kilka procent wywołań zwracało pustą stronę z kodem sukcesu. Serwer ponawia w ramach 15 s na stronę; strona, której nie udało się odczytać, jest wymieniona w ostrzeżeniu z przyciskiem ponowienia.
+- **Porównanie z obrazem obejmuje do 20 stron dokumentu. To ograniczenie tej wersji, nie cel.** Docelowo każda strona ma być czytana na oba sposoby. Dziś każda strona to osobne rozpoznanie u dostawcy, więc bez tej granicy długi dokument nie zmieściłby się w 30 s. W dłuższych dokumentach najpierw idą strony z małą ilością tekstu (skany), potem kolejne od początku. Pozostałe są analizowane z samego tekstu PDF, bez rysowania strony, więc bez wykrywania treści niewidocznej; wynik podaje ich liczbę i numery. Limity są rozdzielone (stron w dokumencie, stron do OCR, stron i danych w jednym żądaniu, równoległości na serwerze), a serwer sam pilnuje liczby stron w żądaniu.
+- **Usługa OCR bywa zawodna.** W pomiarach kilka procent wywołań zwracało pustą stronę z kodem sukcesu. Serwer ponawia w ramach 15 s na stronę; strona, której nie udało się odczytać, jest wymieniona w ostrzeżeniu z przyczyną i przyciskiem ponowienia.
+- **Podgląd zaznacza tyle, ile wie.** Na skanie zaznaczony jest cały blok odczytany przez OCR, nie pojedyncze słowa. Szerokość zaznaczenia w obrębie jednego kawałka tekstu jest przybliżona (równa szerokość znaków). Nazwy osób, organizacji i słowa kluczowe prowadzą do pierwszego wystąpienia w tekście, co jest wyszukiwaniem, a nie dowodem. Cytatu, którego kontrola nie odnalazła, podgląd nie zaznacza. Podsumowanie nie ma odnośników do źródeł.
+- **Wynik z historii nie ma podglądu dokumentu.** Historia nie przechowuje pliku PDF, więc taki wynik pokazuje same dane z cytatami.
 - **Kontrola pikseli ma granice.** Tekst w kolorze bardzo zbliżonym do tła, ale nie identycznym, jest traktowany jak widoczny, podobnie jak tekst bardzo mały. Tekst przykryty obrazem nie zostanie wykryty przez piksele; wykrywa go porównanie z OCR.
 - **Kontrola kwot czyta cyfry, nie słowa.** Kwota zapisana wyłącznie słownie nie zostanie potwierdzona i nie trafi do wyniku.
 - **Waluta jest rozpoznawana po kodzie albo typowym symbolu** (PLN, zł, EUR, €, USD, $, £ i inne kody ISO). Przy nietypowym zapisie waluty kwota zostanie oznaczona jako niepotwierdzona.
@@ -194,5 +207,5 @@ W repozytorium GitHub `VITE_API_URL` jest zmienną (Settings › Secrets and var
 - **Historia w `localStorage`** nie jest szyfrowana i jest dostępna dla każdego, kto korzysta z tej samej przeglądarki.
 - **PDF z hasłem** nie jest obsługiwany. Limity: 10 MB, 300 stron, 600 tys. znaków, co najmniej 10 słów treści.
 - **Rzadko odpowiedź modelu jest ucięta.** W jednym lokalnym przebiegu na kilkadziesiąt lista dat wróciła pusta. Wynik pokazuje wtedy ostrzeżenie z przyciskiem ponowienia; automatycznego ponowienia nie ma, żeby nie przekroczyć limitu czasu.
-- **Testy jednostkowe** (175) obejmują schematy, scalanie, kontrolę pikseli, kontrolę wartości i powiązań, przeliczanie terminów, walidację pliku, klienta API, ponawianie i limity. Komponenty React i pełne przebiegi były sprawdzane automatem poza repozytorium.
+- **Testy jednostkowe** (256) obejmują schematy, scalanie, kontrolę pikseli, statusy odczytu stron po stronie serwera i przeglądarki, kontrolę wartości i powiązań, położenie cytatów na stronie, podział rozbieżności według pewności, przeliczanie terminów, walidację pliku, klienta API, ponawianie i limity. Komponenty React i pełne przebiegi były sprawdzane automatem poza repozytorium.
 - Interfejs jest tylko po polsku.
