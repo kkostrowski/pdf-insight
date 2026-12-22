@@ -4,16 +4,16 @@ Jak powstawał PDF Insight: jakich narzędzi AI użyłem, jakie polecenia były 
 
 ## Narzędzia
 
-| Narzędzie                                                | Do czego                                                                                                                                                                                                    |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude w przeglądarce                                    | Pierwsze czytanie briefu i lista ryzyk.                                                                                                                                                                     |
-| Claude Code w VS Code (modele Opus 5.5, potem Fable 5.2) | Plan, kod, testy, konfiguracja CI, wdrożenie backendu na serwerze, testy na działającym demo.                                                                                                               |
-| GPT Astra 6.3                                            | Niezależny audyt planu, zanim powstał kod.                                                                                                                                                                  |
-| Codex (OpenAI)                                           | Trzy niezależne audyty gotowej aplikacji (kod, publiczne demo, własne dokumenty testowe), testy porównawcze dwóch modeli, prototypy interfejsu i test odtwarzający błąd w obsłudze pustej odpowiedzi OCR.   |
-| DeepSeek API (`deepseek-flash` i usługa OCR)             | AI wewnątrz aplikacji: odczyt obrazu stron i analiza tekstu.                                                                                                                                                |
-| Playwright                                               | Automatyczne przebiegi w prawdziwej przeglądarce: lokalnie, na publicznym demo, a przy pracy nad interfejsem na odpowiedziach serwera zapisanych z wcześniejszych przebiegów (bez nowych płatnych wywołań). |
+| Narzędzie                                                | Do czego                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude w przeglądarce                                    | Pierwsze czytanie briefu i lista ryzyk.                                                                                                                                                                                                                                                                                                           |
+| Claude Code w VS Code (modele Opus 5.5, potem Fable 5.2) | Plan, kod, testy, konfiguracja CI, wdrożenie backendu na serwerze, testy na działającym demo.                                                                                                                                                                                                                                                     |
+| GPT Astra 6.3                                            | Niezależny audyt planu, zanim powstał kod.                                                                                                                                                                                                                                                                                                        |
+| Codex (OpenAI)                                           | Cztery niezależne kontrole gotowej aplikacji (kod, publiczne demo, własne dokumenty testowe), testy porównawcze dwóch modeli, prototypy interfejsu, test odtwarzający błąd w obsłudze pustej odpowiedzi OCR, a w ostatniej rundzie działający prototyp kontroli spójności na całym tekście i pomiary odczytu obrazu w paczkach na prawdziwym API. |
+| DeepSeek API (`deepseek-flash` i usługa OCR)             | AI wewnątrz aplikacji: odczyt obrazu stron i analiza tekstu.                                                                                                                                                                                                                                                                                      |
+| Playwright                                               | Automatyczne przebiegi w prawdziwej przeglądarce: lokalnie, na publicznym demo, a przy pracy nad interfejsem i nad pełnym odczytem na odpowiedziach zapisanych z wcześniejszych przebiegów (bez nowych płatnych wywołań).                                                                                                                         |
 
-Podział pracy: kod pisał Claude Code. Ja wybierałem kierunek i podejmowałem decyzje: własny serwer zamiast usługi chmurowej, DeepSeek jako dostawca i pozostanie przy nim po testach porównawczych, wymienni dostawcy, wykrywanie rozbieżności w treści, brak ręcznego „odhaczania” rozbieżności, wygląd aplikacji (wybrałem jeden z czterech prototypów) i wymaganie, żeby docelowo każda strona była czytana na dwa sposoby. Zlecałem sprawdzenia i niezależne audyty innym modelom, a kod czytałem z polskimi komentarzami, o które poprosiłem przy każdej funkcji. Mój wkład merytoryczny to między innymi podwójny odczyt strony (polecenie 2).
+Podział pracy: kod pisał Claude Code. Ja wybierałem kierunek i podejmowałem decyzje: własny serwer zamiast usługi chmurowej, DeepSeek jako dostawca i pozostanie przy nim po testach porównawczych, wymienni dostawcy, wykrywanie rozbieżności w treści, brak ręcznego „odhaczania” rozbieżności, wygląd aplikacji (wybrałem jeden z czterech prototypów), wymaganie, żeby każda strona była czytana na dwa sposoby, oraz podział ostatniej rundy: Codex eksperymentuje na prawdziwym API poza repozytorium, Claude Code przenosi do aplikacji tylko to, co zostało zmierzone, a wdrożenie czeka na kolejną kontrolę. Zlecałem sprawdzenia i niezależne audyty innym modelom, a kod czytałem z polskimi komentarzami, o które poprosiłem przy każdej funkcji. Mój wkład merytoryczny to między innymi podwójny odczyt strony (polecenie 2).
 
 ## Kluczowe polecenia
 
@@ -47,7 +47,25 @@ Efekt: każda uwaga audytu została najpierw odtworzona na aktualnym kodzie (skr
 
 > Codex zakończył niezależny audyt najnowszej wersji oraz nowe testy porównawcze DeepSeek i Gemini. […] Zrealizuj opisane tam poprawki według priorytetów. Obejrzyj również prototypy […]. Na razie zostawiamy DeepSeeka. Priorytetem jest poprawność danych, ich wzajemnych powiązań i wykrywania rozbieżności.
 
-Efekt: najpierw błędy kontroli wartości i przeliczanie terminów w kodzie, potem jawność pominięć i powiązania między pozycjami. Podgląd dokumentu z zaznaczeniami świadomie wtedy nie powstał. Powstał w ostatniej rundzie, na osobnej gałęzi obok działającej wersji, i dopiero po naprawie błędu w obsłudze odpowiedzi OCR, który w tym samym czasie znalazł Codex.
+Efekt: najpierw błędy kontroli wartości i przeliczanie terminów w kodzie, potem jawność pominięć i powiązania między pozycjami. Podgląd dokumentu z zaznaczeniami świadomie wtedy nie powstał. Powstał w kolejnej rundzie, na osobnej gałęzi obok działającej wersji, i dopiero po naprawie błędu w obsłudze odpowiedzi OCR, który w tym samym czasie znalazł Codex.
+
+## Ostatnia runda: eksperyment osobno, integracja osobno
+
+Po trzecim audycie napisałem do Claude Code:
+
+> Docelowo wymagamy odczytu KAŻDEJ strony zarówno przez PDF.js, jak i OCR. Limit 20 stron całego dokumentu nie odpowiada mojemu założeniu. […] Codex zajmie się niezależnym eksperymentalnym modułem pełnego OCR, porównaniem wielostronicowych paczek i globalnej analizy dokumentów. Nie wykonuj na razie własnych płatnych benchmarków ani gruntownej przebudowy mechanizmu wysyłania OCR.
+
+Rozdzieliłem więc pracę między dwa narzędzia. Codex zbudował poza repozytorium dwa prototypy i zmierzył je na prawdziwym API: kontrolę spójności na całym tekście (z osobnym zbieraniem kwot i dat z fragmentów) oraz wysyłanie stron do OCR w paczkach po 10, 15 i 20. Claude Code w tym czasie poprawiał interfejs i obsługę błędów, a potem przeniósł oba rozwiązania do aplikacji na osobnej gałęzi, zostawiając poprzednią wersję jako punkt powrotu.
+
+Co zostało przeniesione, a co zrobione inaczej niż w prototypie:
+
+- Pytania do modelu są te same, które Codex zmierzył; prompty nie zostały zmienione, żeby jego pomiary dalej opisywały to, co robi aplikacja.
+- Prototyp nie miał granicy długości. Aplikacja ma próg, powyżej którego wraca do analizy fragmentami i oznacza kontrolę jako częściową. Próg z eksperymentalnego skryptu „cały tekst jednym pytaniem” nie został przeniesiony.
+- Prototyp składał obrazy w PDF zewnętrznym skryptem. W aplikacji robi to krótki własny kod na serwerze, bez dodatkowej biblioteki. Zgodność budowy obu plików sprawdziłem, ale przyjęcia takiego pliku przez usługę jeszcze nie.
+- Zalecenia „zacznij zbierać kwoty, zanim wszystkie strony będą odczytane” nie wdrożyłem: wymagałoby rozbicia jednego żądania analizy na kilka i skomplikowałoby serwer, a Codex zaznaczył, że nakładanie etapów nie było mierzone.
+- Zwykłe powiązania między zapisami nie mają własnego pytania do modelu. Powstają z par, które model i tak oceniał w pytaniu o rozbieżności jako zgodne, po kontroli w kodzie.
+
+Integrację sprawdzałem bez płatnych wywołań: na odpowiedziach modelu zapisanych przez Codex, na podstawionej usłudze OCR i w przeglądarce sterowanej automatem. Dlatego README rozdziela trzy rzeczy: pomiary poprzedniej wersji na demo, pomiary Codex na prototypach i to, czego w obecnej wersji jeszcze nie zmierzono.
 
 ## Gdzie AI się myliło i jak to naprawiono
 
@@ -63,7 +81,7 @@ Efekt: najpierw błędy kontroli wartości i przeliczanie terminów w kodzie, po
 
 **6. Czas analizy.** Jedno pytanie do modelu trwało 25–32 s. Poprawka: osobne pytania równolegle (6–12 s). Później dokument 60-stronicowy mieścił się w limicie lokalnie, a na demo jeden przebieg trwał 32,1 s. Rozbicie czasu pokazało, że winny był opis każdego fragmentu „z namysłem”; po zmianie siedem przebiegów trwało 21,5–27,6 s. Wniosek: czas mierzę na demo, nie lokalnie.
 
-**7. Pusta odpowiedź OCR była poprawiana dwa razy, za drugim razem po cudzym teście.** Usługa OCR w około 6% wywołań zwracała pustą stronę z kodem sukcesu (sonda, 108 wywołań). Pierwsza poprawka Claude Code traktowała pustą odpowiedź jak błąd i ponawiała. W ostatniej rundzie Codex pokazał testem, że to nie wystarcza: gdy wszystkie trzy próby zwróciły błąd w treści odpowiedzi albo odpowiedź uciętą, serwer oddawał „sukces z pustą listą”, a strona bez warstwy tekstowej dostawała status „porównana z obrazem”. Cztery różne sytuacje (awaria, ucięta odpowiedź, pusty wynik, naprawdę pusta strona) zlewały się w jedną. Po poprawce każda ma własny status od adaptera aż po plik JSON, a stronę uznaję za pustą tylko wtedy, gdy plik nie ma tam tekstu, OCR nic nie widzi i na narysowanej stronie nie ma pikseli innych niż tło.
+**7. Pusta odpowiedź OCR była poprawiana dwa razy, za drugim razem po cudzym teście.** Usługa OCR w około 6% wywołań zwracała pustą stronę z kodem sukcesu (sonda, 108 wywołań). Pierwsza poprawka Claude Code traktowała pustą odpowiedź jak błąd i ponawiała. W rundzie poświęconej interfejsowi Codex pokazał testem, że to nie wystarcza: gdy wszystkie trzy próby zwróciły błąd w treści odpowiedzi albo odpowiedź uciętą, serwer oddawał „sukces z pustą listą”, a strona bez warstwy tekstowej dostawała status „porównana z obrazem”. Cztery różne sytuacje (awaria, ucięta odpowiedź, pusty wynik, naprawdę pusta strona) zlewały się w jedną. Po poprawce każda ma własny status od adaptera aż po plik JSON, a stronę uznaję za pustą tylko wtedy, gdy plik nie ma tam tekstu, OCR nic nie widzi i na narysowanej stronie nie ma pikseli innych niż tło.
 
 **8. Testy pisane przez AI też się myliły.** Dokument testowy z „białym tekstem” miał tekst jasnoszary, więc test fałszywie zgłosił przepuszczenie ukrytej treści. Jeden test oczekiwał, że cytat ze słowem „brutto” zostanie przyjęty, choć dokument mówi „netto”, i przez to utrwalał błąd. Dwa testy scalania oczekiwały zachowania opisanego w punkcie 7. Poprawka granicy wyrazu zepsuła cytaty kończące się przy odnośniku przypisu, co wyszło dopiero w powtórce zapisanych wyników. Wniosek: przechodzący test niczego nie dowodzi, dopóki nie sprawdzę, czego on oczekuje.
 
@@ -79,20 +97,28 @@ Efekt: najpierw błędy kontroli wartości i przeliczanie terminów w kodzie, po
 
 **14. Czas analizy był mierzony za krótko.** Licznik zatrzymywał się przed końcową kontrolą cytatów i walidacją schematem. Teraz biegnie od wybrania pliku do gotowego, sprawdzonego wyniku.
 
-**15. Drobniejsze.** Próg „co najmniej 200 znaków” odrzucał poprawną fakturę z 26 słowami (teraz 10 słów). Opisy kwot w angielskiej fakturze wracały po polsku (model najpierw ustala język). Nowa adnotacja „opis do sprawdzenia” pojawiała się w większości przebiegów, bo model dopisywał prawdziwą datę z innego miejsca dokumentu (po poprawce 7 adnotacji w 75 zapisanych wynikach). Limit ośmiu rozbieżności na ekranie obcinał także plik JSON (plik ma teraz wszystkie).
+**15. Kod napisany „na zapas” miał błąd, którego jego własne testy nie widziały.** Przy poprzedniej rundzie Claude Code przygotował czytanie odpowiedzi OCR dla wielu stron naraz, zanim cokolwiek je wysyłało. Gdy strony w odpowiedzi nie miały numerów, kod usuwał z listy puste wpisy, a potem brał numer strony z pozycji na liście, więc jeden pusty wpis przesuwałby treść wszystkich następnych stron o jedną. Testy przechodziły: sprawdzały numery, braki i powtórzenia, ale jeden z nich wprost oczekiwał czytania „po kolei”, czyli utrwalał zgadywanie. Błąd znalazł Codex przy kontroli gałęzi, zanim paczki weszły do użytku. Po poprawce numer strony nigdy nie jest zgadywany: każda strona musi mieć własny, jawny numer, a odpowiedź niejednoznaczna jest odrzucana w całości i strony są czytane pojedynczo. Doszły testy odwrotnej kolejności, pustych wpisów, braków, powtórzeń, błędu strony i niezgodnej liczby stron.
+
+**16. Analiza fragmentami gubiła sprzeczności między odległymi stronami, a pierwszy pomysł naprawy też był zły.** README poprzedniej wersji uczciwie pisało, że w długich dokumentach porównanie obejmuje tylko wnętrze fragmentu. Skali problemu nikt jednak nie zmierzył, dopóki Codex nie przygotował dokumentu z czterema sprzecznościami między początkiem a końcem: poprzednia wersja znalazła 0 z 4. Najprostsza naprawa, czyli wszystkie pytania na całym tekście, znalazła 4 z 4, ale w jednej z dwóch prób oddała 2 daty z 6. Dopiero podział zadań (porównania na całości, kwoty i daty z fragmentów) dał komplet w obu próbach. Wniosek: „nie dzielić” nie jest lepsze od „dzielić”; zależy, czego dane pytanie potrzebuje.
+
+**17. Błędy samej integracji, wyłapane przed publikacją.** Skrypt sprawdzający zapisał dwa pliki wynikowe do folderu repozytorium, a polecenie dodające do zapisu „wszystko” zabrało je ze sobą; zostało to zauważone od razu i usunięte, zanim gałąź gdziekolwiek trafiła. Jeden zapis poszedł bez uruchomienia kontroli stylu i następny musiał go poprawić. Pierwsza reguła zwykłych powiązań („wspólna liczba co najmniej 100”) połączyłaby dwa zdania tylko dlatego, że oba wymieniają ten sam rok; zastąpiła ją istniejąca reguła znaczącej liczby. Limit 15 stron w żądaniu po stronie serwera odrzuciłby paczkę z wcześniej otwartej, starszej wersji strony, która wysyła do 20; serwer przyjmuje teraz 20, a przeglądarka wysyła 15. Ekran czasu etapów pokazywał „0,0 s” dla OCR, gdy serwer nie przysłał pomiaru; teraz takiej pozycji nie pokazuje.
+
+**18. Drobniejsze.** Próg „co najmniej 200 znaków” odrzucał poprawną fakturę z 26 słowami (teraz 10 słów). Opisy kwot w angielskiej fakturze wracały po polsku (model najpierw ustala język). Nowa adnotacja „opis do sprawdzenia” pojawiała się w większości przebiegów, bo model dopisywał prawdziwą datę z innego miejsca dokumentu (po poprawce 7 adnotacji w 75 zapisanych wynikach). Limit ośmiu rozbieżności na ekranie obcinał także plik JSON (plik ma teraz wszystkie).
 
 ## Pomiary, na których oparłem wybór modelu
 
+Pomiary w tej części pochodzą sprzed ostatniej rundy i dotyczą wyboru modelu oraz sposobu pytania. Pomiary Codex dla kontroli na całym tekście i dla paczek OCR są w README, oddzielone od pomiarów poprzedniej wersji.
+
 Ten sam 12-stronicowy dokument. „Czas modelu” to sam etap pytań do modelu, bez odczytu PDF i OCR; pełne czasy analizy na demo są w README. „Komplet” oznacza wszystkie pozycje z mojej listy kontrolnej dla tego dokumentu: 9 osób, 10 kwot i 7 dat.
 
-| Wariant                                                       | Czas modelu | Wynik                                                              |
-| ------------------------------------------------------------- | ----------- | ------------------------------------------------------------------ |
-| `deepseek-flash`, jedno pytanie, bez namysłu                  | 8–12 s      | komplet osób, ale błędna lub wyliczona wartość w 3 z 4 prób        |
-| `deepseek-flash`, jedno pytanie, namysł niski                 | 20–32 s     | bez błędnych wartości, ale za wolno                                |
-| `deepseek-v4-pro`, jedno pytanie, bez namysłu                 | 18–20 s     | gorzej: zgubiona kwota albo data, produkt wpisany jako organizacja |
-| `deepseek-flash`, dwa pytania równolegle z cytatami           | 6–10 s      | pierwsza wdrożona wersja; komplet w 5 z 5 prób na demo             |
-| `deepseek-flash`, trzy pytania równolegle (z rozbieżnościami) | 8–12 s      | poprzednia wersja; komplet w 5 z 5 prób na demo                    |
-| `deepseek-flash`, cztery pytania równolegle (z terminami)     | 9–12,5 s    | obecna wersja; komplet w 5 z 5 końcowych prób na demo              |
+| Wariant                                                       | Czas modelu | Wynik                                                                              |
+| ------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------- |
+| `deepseek-flash`, jedno pytanie, bez namysłu                  | 8–12 s      | komplet osób, ale błędna lub wyliczona wartość w 3 z 4 prób                        |
+| `deepseek-flash`, jedno pytanie, namysł niski                 | 20–32 s     | bez błędnych wartości, ale za wolno                                                |
+| `deepseek-v4-pro`, jedno pytanie, bez namysłu                 | 18–20 s     | gorzej: zgubiona kwota albo data, produkt wpisany jako organizacja                 |
+| `deepseek-flash`, dwa pytania równolegle z cytatami           | 6–10 s      | pierwsza wdrożona wersja; komplet w 5 z 5 prób na demo                             |
+| `deepseek-flash`, trzy pytania równolegle (z rozbieżnościami) | 8–12 s      | poprzednia wersja; komplet w 5 z 5 prób na demo                                    |
+| `deepseek-flash`, cztery pytania równolegle (z terminami)     | 9–12,5 s    | tak nadal idzie dokument do 90 tys. znaków; komplet w 5 z 5 końcowych prób na demo |
 
 Rozbieżności, to samo pytanie w czterech wariantach:
 
@@ -109,11 +135,12 @@ Wniosek: mocniejszy model nie był potrzebny. Pomogły zmiana sposobu pytania i 
 
 ## Czego pilnowałem
 
-- Wartości z dokumentu testowego nie ma w prompcie, w logice ani w testach. Testy i przykłady w komentarzach używają zmyślonych danych. Przed zapisaniem zmian przeszukuję repozytorium pod tym kątem; w ostatniej rundzie zamieniłem tak dwa przykłady w komentarzach i kilka wartości w nowych testach.
+- Wartości z dokumentu testowego nie ma w prompcie, w logice ani w testach. Testy i przykłady w komentarzach używają zmyślonych danych. Przed zapisaniem zmian przeszukuję repozytorium pod tym kątem; w rundzie poświęconej interfejsowi zamieniłem tak dwa przykłady w komentarzach i kilka wartości w nowych testach.
 - Reguła o terminach i podświetlanie źródeł nie znają nazw, stron ani stałych żadnego dokumentu. Podświetlenie korzysta z tego samego dopasowania cytatu, które potwierdza wartości, i nigdy nie łączy miejsc po samej liczbie.
-- Porównanie z obrazem obejmuje dziś najwyżej 20 stron dokumentu. Docelowo ma objąć każdą stronę; sposób wysyłania wielu stron naraz jest osobno badany i nie wszedł do tej wersji bez pomiarów. Wynik podaje stan każdej strony i nie ogłasza pełnej kontroli, gdy choć jedna strona nie została porównana.
-- Nowy interfejs powstał na osobnej gałęzi. Do sprawdzania go w przeglądarce użyłem zapisanych odpowiedzi serwera, żeby nie płacić za te same wywołania drugi raz.
+- Odczyt każdej strony z obrazu wszedł dopiero po pomiarach na prawdziwym API. Wynik podaje stan każdej strony i nie ogłasza pełnej kontroli, gdy choć jedna strona nie została porównana. Liczby z obrazu nie nadpisują liczb z pliku PDF.
+- Nie obiecuję czasu, którego nie zmierzyłem. Obecna wersja nie ma jeszcze pomiaru od kliknięcia do wyniku na prawdziwej usłudze i README mówi to wprost.
+- Nowy interfejs i pełny odczyt powstały na osobnych gałęziach, z poprzednią wersją jako punktem powrotu. Do sprawdzania w przeglądarce użyłem zapisanych odpowiedzi, żeby nie płacić za te same wywołania drugi raz.
 - Zachowanie sprawdzałem także na własnych dokumentach: oferta w dwóch kolumnach z prawdziwą ceną 1 PLN i drobnym przypisem, raport po angielsku, dokument 60-stronicowy, sam skan, skan ze stopką tekstową, dokument z poleceniem dla AI ukrytym białym tekstem, a po audycie także na dwóch fakturach przygotowanych przez Codex.
-- Materiały audytu, dokument testowy i surowe wyniki pomiarów są poza repozytorium.
+- Materiały audytu, dokument testowy, prototypy Codex i surowe wyniki pomiarów są poza repozytorium.
 - Klucz API nie pojawił się w rozmowie z AI, w repozytorium ani w kodzie strony. Na serwer trafił bezpośrednio do pliku z uprawnieniami tylko dla administratora.
-- Zmiany na serwerze, na którym działają inne moje aplikacje, ograniczyłem do nowego folderu, nowej usługi i jednego bloku w konfiguracji Nginx, z kopią zapasową i testem konfiguracji przed przeładowaniem.
+- Zmiany na serwerze, na którym działają inne moje aplikacje, ograniczyłem do nowego folderu, nowej usługi oraz jednego bloku i jednej reguły w konfiguracji Nginx, z kopią zapasową i testem konfiguracji przed przeładowaniem.
