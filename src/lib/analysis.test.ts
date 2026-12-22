@@ -686,6 +686,98 @@ describe('buildAnalysis: rozbieżności w treści', () => {
     expect(types(analysis)).not.toContain('omitted_discrepancies');
   });
 
+  describe('dwie różne rozbieżności w tych samych zdaniach', () => {
+    const doc = [
+      pageWith(1, 'Opłata 260 PLN, odbiór 14 marca 2027 r.'),
+      pageWith(2, 'Opłata 310 PLN, odbiór 19 marca 2027 r.'),
+    ];
+    const fee = {
+      kind: 'conflict' as const,
+      subject: 'Opłata',
+      description: 'Dwie różne opłaty.',
+      sources: doc.map(({ page, text }) => ({ page, quote: text })),
+    };
+    const pickup = {
+      kind: 'conflict' as const,
+      subject: 'Odbiór',
+      description: 'Dwa różne dni odbioru.',
+      sources: doc.map(({ page, text }) => ({ page, quote: text.slice(text.indexOf('odbiór')) })),
+    };
+
+    it.each([
+      ['opłata, potem odbiór', [fee, pickup]],
+      ['odbiór, potem opłata', [pickup, fee]],
+    ])('zostają obie, kolejność: %s', (_, discrepancies) => {
+      const analysis = build({ discrepancies }, doc);
+      expect(analysis.discrepancies.map((item) => item.subject).sort()).toEqual([
+        'Odbiór',
+        'Opłata',
+      ]);
+    });
+
+    it('dłuższy cytat z dodatkową liczbą po jednej stronie to nadal ta sama różnica', () => {
+      const longer = [
+        pageWith(1, 'W pakiecie Bazowym zamówiono 41 licencji dla biura.'),
+        pageWith(2, 'W pakiecie Bazowym dla biura na cały rok 2027 zamówiono 47 licencji.'),
+      ];
+      const licences = (first: string, second: string) => ({
+        kind: 'conflict' as const,
+        subject: 'Licencje',
+        description: `${first} / ${second}`,
+        sources: [
+          { page: 1, quote: first },
+          { page: 2, quote: second },
+        ],
+      });
+      const analysis = build(
+        {
+          discrepancies: [
+            licences('zamówiono 41 licencji dla biura', 'zamówiono 47 licencji'),
+            licences('W pakiecie Bazowym zamówiono 41 licencji', 'na cały rok 2027 zamówiono 47'),
+          ],
+        },
+        longer,
+      );
+      expect(analysis.discrepancies).toHaveLength(1);
+    });
+
+    it('ta sama różnica podana dwa razy innym wycinkiem zdania nadal liczy się raz', () => {
+      const again = {
+        ...pickup,
+        description: 'Powtórzenie.',
+        sources: doc.map(({ page, text }) => ({ page, quote: text.slice(text.indexOf('PLN')) })),
+      };
+      const analysis = build({ discrepancies: [fee, pickup, again] }, doc);
+      expect(analysis.discrepancies.map((item) => item.description).sort()).toEqual([
+        'Dwa różne dni odbioru.',
+        'Dwie różne opłaty.',
+      ]);
+    });
+  });
+
+  it('spór o słowa bez liczb: powtórzeniem są tylko dokładnie te same miejsca', () => {
+    const doc = [
+      pageWith(1, 'Sąd właściwy: Gdańsk, język umowy: polski.'),
+      pageWith(2, 'Sąd właściwy: Lublin, język umowy: angielski.'),
+    ];
+    const court = {
+      kind: 'conflict' as const,
+      subject: 'Sąd',
+      description: 'Dwa różne sądy.',
+      sources: doc.map(({ page, text }) => ({ page, quote: text })),
+    };
+    const language = {
+      kind: 'conflict' as const,
+      subject: 'Język',
+      description: 'Dwa różne języki.',
+      sources: doc.map(({ page, text }) => ({ page, quote: text.slice(text.indexOf('język')) })),
+    };
+    const subjects = (discrepancies: Array<typeof court>) =>
+      build({ discrepancies }, doc).discrepancies.map((item) => item.subject);
+    expect(subjects([court, language]).sort()).toEqual(['Język', 'Sąd']);
+    expect(subjects([court, { ...court, description: 'Jeszcze raz.' }])).toEqual(['Sąd']);
+  });
+
   it('zachowuje w wyniku wszystkie potwierdzone rozbieżności, także ponad osiem', () => {
     const doc = [
       pageWith(
@@ -1033,6 +1125,61 @@ describe('buildAnalysis: termin z reguły i termin podany datą', () => {
     const analysis = withDeadlines([deadline], { discrepancies: [conflict] });
     expect(analysis.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
     expect(analysis.meta.consistencyCheck?.rejected).toBe(0);
+  });
+
+  it('termin powtórzony jako sprzeczność dwóch dat też zostaje jedną pozycją', () => {
+    const conflict = {
+      kind: 'conflict' as const,
+      description: 'Data zawarcia i termin zapłaty nie zgadzają się z regułą.',
+      sources: [
+        { page: 1, quote: 'Umowa zawarta 15.05.2025 r.' },
+        { page: 2, quote: 'Termin płatności: 30.05.2025' },
+      ],
+    };
+    const analysis = withDeadlines([deadline], { discrepancies: [conflict] });
+    expect(analysis.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
+  });
+
+  it('inna różnica w zdaniach terminu zostaje osobną pozycją', () => {
+    const pagesWithShare = [
+      pageWith(
+        1,
+        'Umowa zawarta 15.05.2025 r.\nZaliczka 20 procent jest płatna w terminie 10 dni od dnia zawarcia umowy.',
+      ),
+      pageWith(2, 'Faktura zaliczkowa.\nZaliczka 35 procent. Termin płatności: 30.05.2025'),
+    ];
+    const share = {
+      kind: 'conflict' as const,
+      description: 'Dwie różne wysokości zaliczki.',
+      sources: [
+        {
+          page: 1,
+          quote: 'Zaliczka 20 procent jest płatna w terminie 10 dni od dnia zawarcia umowy',
+        },
+        { page: 2, quote: 'Zaliczka 35 procent. Termin płatności: 30.05.2025' },
+      ],
+    };
+    const analysis = build(
+      { amounts: [], dates: [], deadlines: [deadline], discrepancies: [share] },
+      pagesWithShare,
+    );
+    expect(analysis.discrepancies.map((item) => item.kind).sort()).toEqual([
+      'conflict',
+      'deadline',
+    ]);
+    // Ten sam termin podany jeszcze raz cytatem, który przy okazji obejmuje procent zaliczki.
+    const sameDeadline = {
+      ...share,
+      sources: [
+        { page: 1, quote: 'Zaliczka 20 procent jest płatna w terminie 10 dni' },
+        { page: 2, quote: 'Termin płatności: 30.05.2025' },
+      ],
+    };
+    const repeated = build(
+      { amounts: [], dates: [], deadlines: [deadline], discrepancies: [sameDeadline] },
+      pagesWithShare,
+    );
+    expect(repeated.discrepancies.map((item) => item.kind)).toEqual(['deadline']);
   });
 });
 

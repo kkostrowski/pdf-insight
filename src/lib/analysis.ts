@@ -431,7 +431,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
     const startSpot = { page: start.page.page, quote: start.quote, match: start.matches[0] };
     return [{ item, result, sources: [spots[0], startSpot, spots[1]] }];
   });
-  const deadlineItems = deadlineChecks
+  const deadlineFound = deadlineChecks
     .filter(({ item, result }) => result !== item.statedDate)
     // Model czasem podaje ten sam termin dwa razy (z innym cytatem daty początkowej): zostaje pierwszy.
     .filter(
@@ -442,19 +442,19 @@ export function buildAnalysis(input: BuildInput): Analysis {
             (earlier) =>
               overlaps(sources[0], earlier.sources[0]) && overlaps(sources[2], earlier.sources[2]),
           ),
-    )
-    .map(({ item, result, sources }) => ({
-      kind: 'deadline' as const,
-      subject: item.startEvent?.trim() ? `Termin liczony od: ${item.startEvent.trim()}` : 'Termin',
-      description:
-        'Termin wynikający z reguły w dokumencie różni się od daty, którą dokument podaje wprost. Aplikacja nie rozstrzyga, który zapis obowiązuje.',
-      sources,
-      calculation: {
-        result,
-        basis: `${periodLabel(item.amount, item.unit)} od ${formatDate(item.startDate)}; dokument podaje ${formatDate(item.statedDate)}`,
-        assumptions: DEADLINE_ASSUMPTIONS,
-      },
-    }));
+    );
+  const deadlineItems = deadlineFound.map(({ item, result, sources }) => ({
+    kind: 'deadline' as const,
+    subject: item.startEvent?.trim() ? `Termin liczony od: ${item.startEvent.trim()}` : 'Termin',
+    description:
+      'Termin wynikający z reguły w dokumencie różni się od daty, którą dokument podaje wprost. Aplikacja nie rozstrzyga, który zapis obowiązuje.',
+    sources,
+    calculation: {
+      result,
+      basis: `${periodLabel(item.amount, item.unit)} od ${formatDate(item.startDate)}; dokument podaje ${formatDate(item.statedDate)}`,
+      assumptions: DEADLINE_ASSUMPTIONS,
+    },
+  }));
 
   // Rozbieżności wskazane przez model. Zostaje tylko taka, której dwa cytaty stoją w dwóch
   // niezależnych miejscach dokumentu i nie są tym samym sformułowaniem. Sprzeczność odpada
@@ -473,14 +473,67 @@ export function buildAnalysis(input: BuildInput): Analysis {
     if (item.kind === 'conflict' && otherBasis) return [];
     return [{ ...item, subject: item.subject?.trim() || null, sources, calculation: null }];
   });
-  // Tę samą parę miejsc mogły wskazać oba pytania (zostaje wersja z wyliczeniem terminu)
-  // albo model wypisał ją dwa razy, innymi cytatami z tych samych zdań (zostaje pierwsza).
-  // Bez tego jedna różnica liczyłaby się w wyniku podwójnie.
+  // Tę samą różnicę mogły wskazać oba pytania (zostaje wersja z wyliczeniem terminu) albo model
+  // wypisał ją dwa razy, innymi cytatami z tych samych zdań (zostaje pierwsza). Bez tego jedna
+  // różnica liczyłaby się w wyniku podwójnie. Samo nachodzenie się miejsc nie wystarcza: jedno
+  // zdanie może różnić się od drugiego i ceną, i terminem, a to są dwie osobne rozbieżności.
+  // Dlatego patrzymy, czym cytaty się różnią: które liczby i daty stoją tylko po jednej stronie.
+  const factsIn = (quote: string) =>
+    new Set([
+      ...[...numberCandidates(withoutDates(quote))].map(String),
+      ...dateCandidates(quote, monthFirst),
+    ]);
+  const onlyIn = (quote: string, other: string) => {
+    const others = factsIn(other);
+    return [...factsIn(quote)].filter((fact) => !others.has(fact));
+  };
+  const samePlace = (a: Spot, b: Spot) =>
+    a.page === b.page && a.match.start === b.match.start && a.match.end === b.match.end;
+  // Powtórzenie wcześniejszej pozycji: oba miejsca nachodzą na jej miejsca, obie wskazują
+  // wspólną różniącą się wartość i żadna nie ma własnej pary różnych wartości (po jednej z
+  // każdej strony). Liczba stojąca tylko po jednej stronie (np. rok w dłuższym cytacie) drugą
+  // rozbieżnością nie jest. Gdy cytaty nie różnią się żadną liczbą ani datą (spór o słowa),
+  // powtórzeniem są wyłącznie dokładnie te same miejsca. W razie wątpliwości zostają obie.
+  const repeats = ([first, second]: Spot[], earlier: Spot[]) => {
+    const [a, b] = overlaps(first, earlier[0]) ? earlier : [earlier[1], earlier[0]];
+    if (!overlaps(first, a) || !overlaps(second, b)) return false;
+    const mine = [onlyIn(first.quote, second.quote), onlyIn(second.quote, first.quote)];
+    const theirs = [onlyIn(a.quote, b.quote), onlyIn(b.quote, a.quote)];
+    if (mine.flat().length === 0 || theirs.flat().length === 0) {
+      return samePlace(first, a) && samePlace(second, b);
+    }
+    const shared = mine.some((side, index) => side.some((fact) => theirs[index].includes(fact)));
+    const ownPair = (one: string[][], other: string[][]) =>
+      one.every((side, index) => side.some((fact) => !other[index].includes(fact)));
+    return shared && !ownPair(mine, theirs) && !ownPair(theirs, mine);
+  };
+  // Powtórzenie terminu: cytaty leżą w miejscach terminu i różnią się czymś, co termin już
+  // porównuje (długość okresu, dzień albo rok jednej z dat). Osobną pozycją zostaje dopiero
+  // różnica z własną parą wartości po obu stronach (np. dwie wysokości zaliczki); liczba
+  // stojąca tylko w jednym cytacie (np. procent w zdaniu z regułą) jej nie tworzy.
+  const repeatsDeadline = (spots: Spot[]) =>
+    deadlineFound.some(({ item, sources }) => {
+      const covered = new Set(
+        [item.startDate, item.statedDate].flatMap((date) => [
+          date,
+          String(Number(date.slice(0, 4))),
+          String(Number(date.slice(8))),
+        ]),
+      ).add(String(item.amount));
+      const sides = [
+        onlyIn(spots[0].quote, spots[1].quote),
+        onlyIn(spots[1].quote, spots[0].quote),
+      ];
+      return (
+        spots.every((spot) => sources.some((other) => overlaps(spot, other))) &&
+        sides.flat().some((fact) => covered.has(fact)) &&
+        !sides.every((side) => side.some((fact) => !covered.has(fact)))
+      );
+    });
   const notRepeated = confirmed.filter(
     (item, index) =>
-      ![...deadlineItems, ...confirmed.slice(0, index)].some((earlier) =>
-        item.sources.every((spot) => earlier.sources.some((other) => overlaps(spot, other))),
-      ),
+      !repeatsDeadline(item.sources) &&
+      !confirmed.slice(0, index).some((earlier) => repeats(item.sources, earlier.sources)),
   );
   const facts = [...amountRows, ...dateRows].flatMap(({ item, place }) =>
     place
