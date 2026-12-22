@@ -93,3 +93,119 @@ export function checkScopeNote(analysis: Analysis): string | null {
   const text = parts.join('; ');
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
+
+type Check = NonNullable<Analysis['meta']['consistencyCheck']>;
+
+/**
+ * Czy warto zaproponować ponowienie analizy z powodu kontroli rozbieżności: model nie zdążył,
+ * nie odpowiedział albo odpowiedział tylko na jedno z dwóch pytań. Kontrola długiego
+ * dokumentu fragmentami jest celowa i ponowienie nic by w niej nie zmieniło.
+ */
+export function checkUnfinished(check: Check | undefined): boolean {
+  if (!check) return false;
+  return (
+    check.status === 'timeout' ||
+    check.status === 'skipped' ||
+    (check.status === 'partial' && check.parts === 1)
+  );
+}
+
+/**
+ * Zdanie pokazywane, gdy lista rozbieżności jest pusta. Nigdy nie mówi, że dokument jest
+ * spójny: podaje tylko, co faktycznie porównano, albo wprost, że kontroli nie wykonano.
+ */
+export function calmLine(check: Check | undefined): string {
+  if (!check) return 'Rozbieżności w treści nie zostały sprawdzone.';
+  if (check.status === 'skipped') {
+    return 'Kontrola rozbieżności nie została wykonana, bo pytania kontrolne nie dostały odpowiedzi. Pusta lista nie oznacza, że dokument jest spójny.';
+  }
+  if (check.status === 'timeout') {
+    return 'Kontrola rozbieżności nie zdążyła się zakończyć. Pusta lista nie oznacza, że dokument jest spójny.';
+  }
+  const compared = [
+    ...(check.pairsCompared > 0
+      ? [
+          plural(
+            check.pairsCompared,
+            'porównanej parze zapisów',
+            'porównanych parach zapisów',
+            'porównanych parach zapisów',
+          ),
+        ]
+      : []),
+    ...(check.deadlinesCompared > 0
+      ? [
+          plural(
+            check.deadlinesCompared,
+            'sprawdzonym terminie',
+            'sprawdzonych terminach',
+            'sprawdzonych terminach',
+          ),
+        ]
+      : []),
+  ];
+  if (compared.length === 0) {
+    if (check.status === 'partial') {
+      return 'Nie porównano żadnych zapisów, a kontrola była niepełna. Pusta lista nie oznacza, że dokument jest spójny.';
+    }
+    return check.pairsIncomplete > 0
+      ? 'Nie porównano żadnych zapisów. Pusta lista nie oznacza, że dokument jest spójny.'
+      : 'Kontrola została wykonana, ale model nie wskazał zapisów, które można ze sobą porównać.';
+  }
+  const found = `Nie wskazano rozbieżności w ${compared.join(' i ')}`;
+  return check.status === 'partial' ? `${found}, ale kontrola była niepełna.` : `${found}.`;
+}
+
+/** Krótka uwaga o parach bez cytatów przy kontroli, która poza tym objęła cały dokument. */
+export function incompletePairsNote(check: Check): string {
+  const listed = check.pairsCompared + check.pairsIncomplete;
+  if (check.pairsCompared === 0) {
+    return listed === 1
+      ? 'Model wskazał do porównania 1 parę zapisów, ale bez cytatów potrzebnych do jej sprawdzenia.'
+      : `Żadnej z ${listed} wskazanych par zapisów nie udało się sprawdzić, bo brakowało cytatów.`;
+  }
+  return `Sprawdzono ${check.pairsCompared} z ${listed} par zapisów. W pozostałych brakowało cytatów.`;
+}
+
+/** Pełny opis zakresu kontroli rozbieżności, pokazywany w szczegółach technicznych. */
+export function checkDetails(check: Check): string {
+  if (check.status === 'timeout') {
+    return 'Kontroli nie wykonano: model nie odpowiedział na pytania kontrolne w limicie czasu. Żadne zapisy nie zostały porównane.';
+  }
+  if (check.status === 'skipped') {
+    return 'Kontroli nie wykonano: pytania kontrolne nie dostały poprawnej odpowiedzi. Żadne zapisy nie zostały porównane.';
+  }
+  const compared = [
+    ...(check.pairsCompared > 0
+      ? [`${plural(check.pairsCompared, 'parę', 'pary', 'par')} zapisów`]
+      : []),
+    ...(check.deadlinesCompared > 0
+      ? [plural(check.deadlinesCompared, 'termin', 'terminy', 'terminów')]
+      : []),
+  ];
+  const parts = [
+    compared.length > 0
+      ? `Porównano ${compared.join(' i ')}.`
+      : 'Nie porównano żadnych par zapisów ani terminów.',
+  ];
+  if (check.pairsIncomplete > 0) {
+    parts.push(`Pominięto ${plural(check.pairsIncomplete, 'parę', 'pary', 'par')} bez cytatu.`);
+  }
+  if (check.rejected > 0) {
+    parts.push(
+      `Odrzucono ${plural(check.rejected, 'pozycję', 'pozycje', 'pozycji')} z cytatem, którego nie ma w dokumencie.`,
+    );
+  }
+  if (check.status === 'completed') {
+    parts.push('Oba pytania kontrolne dostały cały odczytany tekst dokumentu z numerami stron.');
+  } else if (check.parts > 1) {
+    parts.push(
+      `Kontrola była częściowa: tekst nie mieści się w jednym pytaniu, więc dokument sprawdzano w ${check.parts} fragmentach i zapisy z różnych fragmentów nie zostały ze sobą porównane.`,
+    );
+  } else {
+    parts.push(
+      'Kontrola była częściowa: odpowiedź przyszła tylko na jedno z dwóch pytań kontrolnych.',
+    );
+  }
+  return parts.join(' ');
+}

@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useState, useRef, useEffect } from 'react';
 import type { Analysis } from '../../shared/schema';
 import { entriesOf, issueTitle } from '../lib/issues';
+import { marksAt } from '../lib/overlap';
 import { relatedSpots, toneOf, type Mark, type ReaderView, type Spot } from '../lib/targets';
 import { PageView, type Jump } from './PageView';
 
@@ -113,15 +114,9 @@ export function Reader({
   // Powiązania aktywnego miejsca: te z tej samej strony łączy linia, do pozostałych
   // prowadzą odnośniki na marginesie, po jednym na stronę.
   const related = view.activeKey ? relatedSpots(analysis, spots, view.activeKey) : [];
-  // Na skanie kilka danych może zajmować ten sam blok OCR. Umożliwiamy ich wybór.
-  const sameBox = activeMark
-    ? marks.filter(
-        (other) =>
-          other.page === activeMark.page &&
-          other.key !== activeMark.key &&
-          JSON.stringify(other.boxes) === JSON.stringify(activeMark.boxes),
-      )
-    : [];
+  // Kilka danych może leżeć w tym samym miejscu strony: ten sam blok skanu albo kwota
+  // wewnątrz dłuższego cytatu rozbieżności. Pod podglądem wypisujemy je wszystkie do wyboru.
+  const sameBox = activeMark ? marksAt(activeMark, marks) : [];
   const jumps: Jump[] = [];
   for (const spot of related) {
     if (spot.page !== view.page && !jumps.some((jump) => jump.page === spot.page)) {
@@ -391,8 +386,8 @@ export function Reader({
         {sameBox.length > 0 && (
           <span className="overlap">
             {' '}
-            W tym samym miejscu
-            {sameBox.map((other) => (
+            W tym miejscu także:
+            {sameBox.slice(0, 8).map((other) => (
               <button
                 key={other.key}
                 type="button"
@@ -402,6 +397,7 @@ export function Reader({
                 {other.label}
               </button>
             ))}
+            {sameBox.length > 8 && <span> +{sameBox.length - 8}</span>}
           </span>
         )}
         {pinned && (

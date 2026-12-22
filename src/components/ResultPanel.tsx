@@ -16,7 +16,15 @@ import {
   KIND_LABELS,
   type Entry,
 } from '../lib/issues';
-import { checkScopeNote, pageRanges, readingScope } from '../lib/scope';
+import {
+  calmLine,
+  checkDetails,
+  checkScopeNote,
+  checkUnfinished,
+  incompletePairsNote,
+  pageRanges,
+  readingScope,
+} from '../lib/scope';
 import { issuesOf, toneOf, type Target, type Tone } from '../lib/targets';
 
 /** Połączenie lewego panelu z podglądem dokumentu: co jest wskazane i jak wskazać coś innego. */
@@ -351,26 +359,6 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
     }
   }
 
-  /**
-   * Tekst wiersza pod ostrzeżeniami, gdy nie ma rozbieżności do pokazania. Nigdy nie pisze,
-   * że dokument jest spójny: mówi tylko, co zostało porównane, albo że kontroli nie było.
-   */
-  function calmLine(): string {
-    if (!check || check.status === 'skipped') {
-      return 'Rozbieżności w treści nie zostały sprawdzone.';
-    }
-    if (check.status === 'timeout') {
-      return 'Kontrola rozbieżności nie zdążyła się zakończyć. Brak pozycji nie oznacza, że ich nie ma.';
-    }
-    if (check.status === 'completed' && !check.pairsCompared && !check.deadlinesCompared)
-      return 'Brak zapisów do porównania.';
-    const pairs = plural(check.pairsCompared, 'parze', 'parach', 'parach');
-    if (check.status === 'partial') {
-      return `Nie wskazano rozbieżności w ${pairs} porównanych zapisów, ale kontrola objęła tylko część dokumentu.`;
-    }
-    return `Nie wskazano rozbieżności w ${pairs} porównanych zapisów.`;
-  }
-
   const amounts: Fact[] = analysis.amounts.map((item) => ({
     ...item,
     value: formatAmount(item.value, item.currency),
@@ -573,15 +561,22 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
               </ul>
             </>
           ) : (
-            <p className="issues-toggle is-calm">{calmLine()}</p>
+            <p className="issues-toggle is-calm">{calmLine(check)}</p>
           )}
           {scopeNote && (
             <p className="scope-note" role="note">
               {check?.status === 'completed' &&
               check.pairsIncomplete > 0 &&
               !scope.unreadable.length
-                ? `Sprawdzono ${check.pairsCompared} z ${check.pairsCompared + check.pairsIncomplete} par zapisów. W pozostałych brakowało cytatów.`
+                ? incompletePairsNote(check)
                 : scopeNote}
+            </p>
+          )}
+          {!incomplete && checkUnfinished(check) && onRetry && (
+            <p className="retry after-check">
+              <button type="button" className="primary" onClick={onRetry}>
+                Ponów analizę tego pliku
+              </button>
             </p>
           )}
         </section>
@@ -734,22 +729,7 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
           {check && (
             <details>
               <summary>Zakres kontroli rozbieżności</summary>
-              <p>
-                Porównano {plural(check.pairsCompared, 'parę', 'pary', 'par')} zapisów i{' '}
-                {plural(check.deadlinesCompared, 'termin', 'terminy', 'terminów')}.
-                {check.pairsIncomplete > 0 &&
-                  ` Pominięto ${plural(check.pairsIncomplete, 'parę', 'pary', 'par')} bez cytatu.`}
-                {check.rejected > 0 &&
-                  ` Odrzucono ${plural(check.rejected, 'pozycję', 'pozycje', 'pozycji')} z cytatem, którego nie ma w dokumencie.`}
-                {check.status === 'completed' &&
-                  ' Oba pytania kontrolne dostały cały odczytany tekst dokumentu z numerami stron.'}
-                {check.status === 'partial' &&
-                  (check.parts > 1
-                    ? ` Kontrola była częściowa: tekst nie mieści się w jednym pytaniu, więc dokument sprawdzano w ${check.parts} fragmentach i zapisy z różnych fragmentów nie zostały ze sobą porównane.`
-                    : ' Kontrola była częściowa: odpowiedź przyszła tylko na jedno z dwóch pytań kontrolnych.')}
-                {check.status === 'timeout' && ' Model nie zdążył odpowiedzieć na część pytań.'}
-                {check.status === 'skipped' && ' Kontroli nie udało się przeprowadzić.'}
-              </p>
+              <p>{checkDetails(check)}</p>
             </details>
           )}
           {notes.map((finding) => (

@@ -2,6 +2,7 @@ import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { marginSlots } from '../lib/margins';
 import { boundsOf, type Box, type PageLayout } from '../lib/locate';
+import { layerOf } from '../lib/overlap';
 import type { Mark } from '../lib/targets';
 
 /** Odnośnik na marginesie strony do powiązanego miejsca na innej stronie. */
@@ -282,7 +283,8 @@ export function PageView({
                     data-key={mark.key}
                     onMouseLeave={onLeave}
                     onBlur={onLeave}
-                    style={placement(box)}
+                    // Mniejsze podświetlenie leży wyżej, żeby dłuższe go nie zasłaniało.
+                    style={{ ...placement(box), zIndex: layerOf(box) }}
                     aria-label={`${mark.label}. Cytat: ${mark.quote}`}
                     // Jedno miejsce to często kilka prostokątów; klawiaturą wystarczy pierwszy.
                     tabIndex={index === 0 ? 0 : -1}

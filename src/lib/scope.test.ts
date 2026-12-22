@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { AnalysisSchema, type Analysis } from '../../shared/schema';
 import { plural } from './format';
-import { checkScopeNote, pageRanges, readingScope } from './scope';
+import {
+  calmLine,
+  checkDetails,
+  checkScopeNote,
+  checkUnfinished,
+  incompletePairsNote,
+  pageRanges,
+  readingScope,
+} from './scope';
 
 /** Buduje poprawny wynik z podanymi stronami; reszta pól jest najkrótsza z możliwych. */
 function analysisWith(pages: number, meta: Partial<Analysis['meta']>): Analysis {
@@ -150,5 +158,85 @@ describe('checkScopeNote: czego nie objęła kontrola rozbieżności', () => {
     });
     expect(readingScope(analysis).complete).toBe(true);
     expect(checkScopeNote(analysis)).not.toBeNull();
+  });
+});
+
+describe('komunikaty kontroli rozbieżności przy pustej liście', () => {
+  const check = (
+    status: 'completed' | 'partial' | 'skipped' | 'timeout',
+    over: Partial<{
+      parts: number;
+      pairsCompared: number;
+      pairsIncomplete: number;
+      deadlinesCompared: number;
+      rejected: number;
+    }> = {},
+  ) => ({
+    status,
+    parts: 1,
+    pairsCompared: 0,
+    pairsIncomplete: 0,
+    deadlinesCompared: 0,
+    rejected: 0,
+    ...over,
+  });
+
+  it('nie sugeruje braku rozbieżności, gdy kontroli nie wykonano', () => {
+    for (const status of ['timeout', 'skipped'] as const) {
+      const line = calmLine(check(status));
+      expect(line).not.toContain('Nie wskazano rozbieżności');
+      expect(line).toContain('Pusta lista nie oznacza, że dokument jest spójny.');
+      expect(checkDetails(check(status))).toContain('Kontroli nie wykonano');
+      expect(checkDetails(check(status))).not.toContain('Porównano');
+    }
+    expect(calmLine(undefined)).toBe('Rozbieżności w treści nie zostały sprawdzone.');
+  });
+
+  it('przy zerze porównanych par nie pisze o "0 parach"', () => {
+    const none = calmLine(check('completed'));
+    expect(none).toBe(
+      'Kontrola została wykonana, ale model nie wskazał zapisów, które można ze sobą porównać.',
+    );
+    const lost = check('completed', { pairsIncomplete: 3 });
+    expect(calmLine(lost)).toContain('Nie porównano żadnych zapisów.');
+    expect(calmLine(lost)).not.toContain('Nie wskazano rozbieżności');
+    expect(incompletePairsNote(lost)).toBe(
+      'Żadnej z 3 wskazanych par zapisów nie udało się sprawdzić, bo brakowało cytatów.',
+    );
+    expect(calmLine(check('partial'))).not.toContain('Nie wskazano rozbieżności');
+    expect(checkDetails(check('completed'))).toContain(
+      'Nie porównano żadnych par zapisów ani terminów.',
+    );
+    for (const text of [none, calmLine(lost), calmLine(check('partial')), checkDetails(lost)]) {
+      expect(text).not.toMatch(/\b0 par/);
+    }
+  });
+
+  it('podaje, co faktycznie porównano', () => {
+    expect(calmLine(check('completed', { pairsCompared: 5, deadlinesCompared: 1 }))).toBe(
+      'Nie wskazano rozbieżności w 5 porównanych parach zapisów i 1 sprawdzonym terminie.',
+    );
+    expect(calmLine(check('completed', { deadlinesCompared: 2 }))).toBe(
+      'Nie wskazano rozbieżności w 2 sprawdzonych terminach.',
+    );
+    expect(calmLine(check('partial', { pairsCompared: 1 }))).toBe(
+      'Nie wskazano rozbieżności w 1 porównanej parze zapisów, ale kontrola była niepełna.',
+    );
+    expect(incompletePairsNote(check('completed', { pairsCompared: 4, pairsIncomplete: 2 }))).toBe(
+      'Sprawdzono 4 z 6 par zapisów. W pozostałych brakowało cytatów.',
+    );
+    expect(checkDetails(check('completed', { deadlinesCompared: 2, rejected: 1 }))).toBe(
+      'Porównano 2 terminy. Odrzucono 1 pozycję z cytatem, którego nie ma w dokumencie. Oba pytania kontrolne dostały cały odczytany tekst dokumentu z numerami stron.',
+    );
+  });
+
+  it('proponuje ponowienie tylko wtedy, gdy może ono coś zmienić', () => {
+    expect(checkUnfinished(check('timeout'))).toBe(true);
+    expect(checkUnfinished(check('skipped'))).toBe(true);
+    expect(checkUnfinished(check('partial'))).toBe(true);
+    // Długi dokument sprawdzany celowo fragmentami: ponowienie da ten sam zakres.
+    expect(checkUnfinished(check('partial', { parts: 4 }))).toBe(false);
+    expect(checkUnfinished(check('completed'))).toBe(false);
+    expect(checkUnfinished(undefined)).toBe(false);
   });
 });

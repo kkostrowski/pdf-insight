@@ -761,6 +761,10 @@ button:disabled {
   padding: 2px 16px 12px;
 }
 
+.retry.after-check {
+  padding-top: 10px;
+}
+
 .issues-toggle {
   display: flex;
   align-items: center;
@@ -1688,8 +1692,10 @@ button.chip:hover,
 .page-slot + .page-slot {
   margin-top: 12px;
 }
+/* Warstwy podświetleń liczą się tylko wewnątrz kartki: etykiety na marginesie zostają na wierzchu. */
 .sheet {
   overflow: clip;
+  isolation: isolate;
 }
 .context-label {
   position: absolute;
