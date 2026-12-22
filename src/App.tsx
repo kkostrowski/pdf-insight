@@ -3,10 +3,12 @@ import type { Analysis } from '../shared/schema';
 import { ApiError } from './api/client';
 import { ErrorPanel } from './components/ErrorPanel';
 import { HistoryPanel } from './components/HistoryPanel';
+import { Home } from './components/Home';
+import { HistoryIcon, LogoIcon } from './components/icons';
 import { Progress } from './components/Progress';
 import { ResultView } from './components/ResultView';
-import { UploadZone } from './components/UploadZone';
 import { clearHistory, loadHistory, saveToHistory } from './lib/history';
+import type { PageLayout } from './lib/locate';
 import { runAnalysis, type Step } from './lib/pipeline';
 import { AppError } from './lib/types';
 import { validatePdfFile } from './lib/validateFile';
@@ -14,11 +16,13 @@ import { validatePdfFile } from './lib/validateFile';
 /**
  * Stan ekranu. Aplikacja jest zawsze w dokładnie jednym z czterech stanów (F-06):
  * pusty, praca w toku, wynik albo błąd.
+ * Wynik świeżej analizy ma przy sobie plik i układ stron (do podglądu dokumentu).
+ * Wynik otwarty z historii ich nie ma, bo historia nie przechowuje pliku PDF.
  */
 type View =
   | { kind: 'idle' }
   | { kind: 'working'; fileName: string; step: Step; detail?: string }
-  | { kind: 'done'; analysis: Analysis; file: File | null }
+  | { kind: 'done'; analysis: Analysis; file: File | null; layouts: PageLayout[] }
   | { kind: 'error'; message: string; file: File | null };
 
 /** Główny komponent: trzyma stan ekranu i uruchamia analizę. */
@@ -35,6 +39,8 @@ export default function App() {
    * i nie nadpisze wyniku B.
    */
   const start = useCallback(async (file: File) => {
+    // Czas analizy liczymy od chwili wybrania pliku, razem ze sprawdzeniem pliku.
+    const started = performance.now();
     running.current?.abort();
     const current = new AbortController();
     running.current = current;
@@ -49,7 +55,7 @@ export default function App() {
 
     setView({ kind: 'working', fileName: file.name, step: 'read' });
     try {
-      const analysis = await runAnalysis(
+      const { analysis, layouts } = await runAnalysis(
         file,
         (step, detail) => {
           if (!current.signal.aborted) {
@@ -57,10 +63,11 @@ export default function App() {
           }
         },
         current.signal,
+        started,
       );
       if (current.signal.aborted) return;
       setHistory(saveToHistory(analysis));
-      setView({ kind: 'done', analysis, file });
+      setView({ kind: 'done', analysis, file, layouts });
     } catch (error) {
       if (current.signal.aborted) return;
       const known = error instanceof AppError || error instanceof ApiError;
@@ -76,80 +83,87 @@ export default function App() {
   /** Przerywa bieżącą pracę i wraca do ekranu startowego. */
   const reset = useCallback(() => {
     running.current?.abort();
+    setHistoryOpen(false);
     setView({ kind: 'idle' });
   }, []);
 
+  const fileName =
+    view.kind === 'done'
+      ? view.analysis.document.fileName
+      : view.kind === 'working'
+        ? view.fileName
+        : null;
+
   return (
-    <div className="page">
+    <div className="app">
       <header className="topbar">
-        <button type="button" className="brand" onClick={reset}>
-          PDF Insight
+        <button type="button" className="brand" onClick={reset} aria-label="PDF Insight: start">
+          <LogoIcon />
+          <span>
+            PDF <em>Insight</em>
+          </span>
         </button>
-        <button
-          type="button"
-          className="button ghost"
-          aria-expanded={historyOpen}
-          onClick={() => setHistoryOpen((open) => !open)}
-        >
-          Historia ({history.length})
-        </button>
+        {fileName && <span className="crumb">{fileName}</span>}
+        <span className="grow" />
+        {view.kind === 'done' && (
+          <button type="button" className="outline" onClick={reset}>
+            Nowy plik
+          </button>
+        )}
+        {view.kind === 'idle' && (
+          <button
+            type="button"
+            className="outline"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((open) => !open)}
+          >
+            <HistoryIcon />
+            Historia ({history.length})
+          </button>
+        )}
       </header>
 
-      <main className="content">
-        {historyOpen && (
-          <HistoryPanel
-            items={history}
-            onOpen={(analysis) => {
-              running.current?.abort();
-              setHistoryOpen(false);
-              setView({ kind: 'done', analysis, file: null });
-            }}
-            onClear={() => {
-              clearHistory();
-              setHistory([]);
-            }}
-          />
-        )}
-
-        {view.kind === 'idle' && (
-          <>
-            <div className="intro">
-              <h1>Zrozum dokument bez czytania całości</h1>
-              <p>
-                Wgraj PDF, a dostaniesz krótkie podsumowanie oraz uporządkowane dane: strony umowy,
-                kwoty, daty i słowa kluczowe. Wynik pobierzesz jako plik JSON.
-              </p>
-            </div>
-            <UploadZone onFile={start} />
-          </>
-        )}
-        {view.kind === 'working' && (
-          <Progress
-            fileName={view.fileName}
-            step={view.step}
-            detail={view.detail}
-            onCancel={reset}
-          />
-        )}
-        {view.kind === 'error' && (
-          <ErrorPanel
-            message={view.message}
-            onRetry={view.file ? () => void start(view.file as File) : null}
-            onReset={reset}
-          />
-        )}
-        {view.kind === 'done' && (
-          <ResultView
-            analysis={view.analysis}
-            onReset={reset}
-            onRetry={view.file ? () => void start(view.file as File) : null}
-          />
-        )}
-      </main>
-
-      <footer className="footer">
-        Zadanie rekrutacyjne. Treść dokumentu jest przetwarzana przez zewnętrzną usługę AI.
-      </footer>
+      {view.kind === 'idle' && (
+        <Home
+          onFile={(file) => void start(file)}
+          history={
+            historyOpen && (
+              <HistoryPanel
+                items={history}
+                onOpen={(analysis) => {
+                  running.current?.abort();
+                  setHistoryOpen(false);
+                  setView({ kind: 'done', analysis, file: null, layouts: [] });
+                }}
+                onClear={() => {
+                  clearHistory();
+                  setHistory([]);
+                }}
+              />
+            )
+          }
+        />
+      )}
+      {view.kind === 'working' && (
+        <Progress fileName={view.fileName} step={view.step} detail={view.detail} onCancel={reset} />
+      )}
+      {view.kind === 'error' && (
+        <ErrorPanel
+          message={view.message}
+          onRetry={view.file ? () => void start(view.file as File) : null}
+          onReset={reset}
+        />
+      )}
+      {view.kind === 'done' && (
+        <ResultView
+          // Nowy wynik to nowy widok: podgląd, przypięcia i przewinięcie zaczynają od zera.
+          key={view.analysis.meta.analyzedAt}
+          analysis={view.analysis}
+          file={view.file}
+          layouts={view.layouts}
+          onRetry={view.file ? () => void start(view.file as File) : null}
+        />
+      )}
     </div>
   );
 }

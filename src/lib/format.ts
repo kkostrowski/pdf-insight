@@ -20,6 +20,18 @@ export function formatSource(page: number, source: PageSource): string {
   return `${kind}, s. ${page}`;
 }
 
+/**
+ * Liczba z rzeczownikiem w polskiej odmianie: plural(1, 'strona', 'strony', 'stron') daje
+ * "1 strona", dla 3 "3 strony", dla 12 "12 stron".
+ */
+export function plural(count: number, one: string, few: string, many: string): string {
+  const lastTwo = count % 100;
+  const last = count % 10;
+  if (count === 1) return `1 ${one}`;
+  if (last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14)) return `${count} ${few}`;
+  return `${count} ${many}`;
+}
+
 /** Wynik jako sformatowany tekst JSON. Ta sama funkcja służy podglądowi i pobieraniu. */
 export function toJsonText(analysis: Analysis): string {
   return JSON.stringify(analysis, null, 2);

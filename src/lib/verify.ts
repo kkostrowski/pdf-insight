@@ -191,6 +191,11 @@ export function dateCandidates(text: string, monthFirst = false): Set<string> {
 export interface QuoteMatch {
   start: number;
   end: number;
+  /**
+   * Części cytatu skróconego wielokropkiem, każda z własnym położeniem. Podgląd dokumentu
+   * podświetla wtedy same części, a nie wszystko, co stoi między nimi.
+   */
+  parts?: Array<{ start: number; end: number }>;
 }
 
 /**
@@ -247,7 +252,7 @@ function indexOfWhole(text: string, needle: string, from: number): number {
 
 /**
  * Szuka wszystkich miejsc, w których cytat stoi w tekście strony. Pusta lista: cytatu nie ma.
- * Model czasem skraca cytat wielokropkiem ("E1 ... 27 675,00 zł"): wtedy każda część musi
+ * Model czasem skraca cytat wielokropkiem ("A1 ... 18 400,00 zł"): wtedy każda część musi
  * stać na stronie, w tej samej kolejności i blisko poprzedniej.
  * Pozycje odnoszą się do tekstu po normalizacji NFKC (patrz textAround i clausesAt).
  */
@@ -268,13 +273,15 @@ export function findQuotes(pageText: string, quote: string): QuoteMatch[] {
     start = indexOfWhole(words, parts[0], start + 1)
   ) {
     let end = start + parts[0].length;
+    const spans = [{ start: at[start], end: at[end - 1] + 1 }];
     const complete = parts.slice(1).every((part) => {
       const next = indexOfWhole(words, part, end);
       if (next === -1 || next - end > MAX_QUOTE_GAP) return false;
       end = next + part.length;
+      spans.push({ start: at[next], end: at[end - 1] + 1 });
       return true;
     });
-    if (complete) matches.push({ start: at[start], end: at[end - 1] + 1 });
+    if (complete) matches.push({ start: at[start], end: at[end - 1] + 1, parts: spans });
   }
   return matches;
 }

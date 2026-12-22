@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent } from 'react';
+import { DocumentArt, UploadIcon } from './icons';
 
 interface Props {
   onFile: (file: File) => void;
@@ -22,43 +23,35 @@ export function UploadZone({ onFile }: Props) {
   }
 
   return (
-    <section aria-labelledby="upload-title">
-      <div
-        className={dragging ? 'dropzone is-dragging' : 'dropzone'}
-        onDragOver={(event) => {
-          event.preventDefault(); // bez tego przeglądarka otworzyłaby plik zamiast go przekazać
-          setDragging(true);
+    <div
+      className={dragging ? 'drop is-dragging' : 'drop'}
+      onDragOver={(event) => {
+        event.preventDefault(); // bez tego przeglądarka otworzyłaby plik zamiast go przekazać
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={handleDrop}
+    >
+      <DocumentArt />
+      <h2 id="upload-title">Przeciągnij tutaj plik PDF</h2>
+      <p className="limit">Jeden dokument · tylko PDF · do 10 MB</p>
+      <button type="button" className="primary" onClick={() => input.current?.click()}>
+        <UploadIcon />
+        Wybierz plik
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = ''; // pozwala wybrać ten sam plik ponownie
+          if (file) onFile(file);
         }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={handleDrop}
-      >
-        <h2 id="upload-title">Przeciągnij dokument PDF</h2>
-        <p className="muted">albo</p>
-        <button type="button" className="button primary" onClick={() => input.current?.click()}>
-          Wybierz PDF
-        </button>
-        <input
-          ref={input}
-          type="file"
-          accept="application/pdf,.pdf"
-          className="visually-hidden"
-          tabIndex={-1}
-          aria-hidden="true"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = ''; // pozwala wybrać ten sam plik ponownie
-            if (file) onFile(file);
-          }}
-        />
-        <p className="muted small">Tylko PDF, maksymalnie 10 MB.</p>
-      </div>
-
-      <div className="notice" role="note">
-        <strong>Zanim wgrasz plik:</strong> obrazy stron i tekst dokumentu zostaną wysłane do usługi
-        AI DeepSeek (rozpoznawanie obrazu i model językowy) za pośrednictwem serwera tej aplikacji.
-        Serwer nie zapisuje treści dokumentu. Historia analiz jest przechowywana wyłącznie w tej
-        przeglądarce i można ją wyczyścić. Nie wgrywaj dokumentów, których nie wolno Ci udostępniać.
-      </div>
-    </section>
+      />
+    </div>
   );
 }

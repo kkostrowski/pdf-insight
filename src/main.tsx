@@ -1,5 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+// Krój pisma jest dołączony do aplikacji: strona nie pobiera niczego z obcych serwerów.
+import '@fontsource-variable/manrope';
 import App from './App';
 import './index.css';
 

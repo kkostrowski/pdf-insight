@@ -7,6 +7,7 @@ import {
 import type { Analysis } from '../../shared/schema';
 import { postAnalyze, postOcr } from '../api/client';
 import { buildAnalysis } from './analysis';
+import type { PageLayout } from './locate';
 import { CHECKED, chooseOcrPages, mergePage, toOcrRead } from './merge';
 import { openPdf, readNativePage, renderPage } from './pdf';
 import { AppError, type NativePage, type OcrRead } from './types';
@@ -24,13 +25,17 @@ export type Step = 'read' | 'ocr' | 'ai' | 'verify';
  * 5. Kontrola wyniku z treścią dokumentu i walidacja schematem.
  *
  * "signal" pozwala przerwać pracę, gdy użytkownik wybierze inny plik.
+ * "started" to chwila wybrania pliku: od niej liczymy czas analizy zapisany w wyniku.
+ *
+ * Oprócz wyniku zwraca układ stron (położenie tekstu i bloków OCR). Służy tylko podglądowi
+ * dokumentu obok wyniku i żyje w pamięci do zamknięcia wyniku.
  */
 export async function runAnalysis(
   file: File,
   onStep: (step: Step, detail?: string) => void,
   signal: AbortSignal,
-): Promise<Analysis> {
-  const started = performance.now();
+  started = performance.now(),
+): Promise<{ analysis: Analysis; layouts: PageLayout[] }> {
   onStep('read');
   const pdf = await openPdf(file);
   try {
@@ -96,7 +101,7 @@ export async function runAnalysis(
 
     // 5. Kontrola i złożenie końcowego wyniku.
     onStep('verify');
-    return buildAnalysis({
+    const analysis = buildAnalysis({
       fileName: file.name,
       totalPages: total,
       pages: merged,
@@ -104,6 +109,17 @@ export async function runAnalysis(
       response: result,
       durationMs: performance.now() - started,
     });
+    // Czas liczymy do gotowego, sprawdzonego wyniku: razem z kontrolą cytatów i schematem.
+    analysis.meta.durationMs = Math.round(performance.now() - started);
+    const layouts = natives.map((native) => {
+      const read = reads.get(native.page);
+      return {
+        page: native.page,
+        pieces: native.pieces.filter((piece) => !piece.invisible),
+        blocks: Array.isArray(read) ? read : null,
+      };
+    });
+    return { analysis, layouts };
   } finally {
     // Zwalnia pamięć i zatrzymuje wątek pdf.js niezależnie od tego, czy analiza się udała.
     void pdf.loadingTask.destroy();

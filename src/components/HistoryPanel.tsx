@@ -13,10 +13,14 @@ function formatWhen(iso: string): string {
   );
 }
 
-/** Lista ostatnich analiz zapisanych w tej przeglądarce (F-09) z możliwością wyczyszczenia. */
+/**
+ * Lista ostatnich analiz zapisanych w tej przeglądarce (F-09) z możliwością wyczyszczenia.
+ * Zapisany jest sam wynik, bez pliku PDF, dlatego wynik z historii otwiera się bez podglądu
+ * dokumentu.
+ */
 export function HistoryPanel({ items, onOpen, onClear }: Props) {
   return (
-    <section className="card" aria-labelledby="history-title">
+    <section className="history" aria-labelledby="history-title">
       <h2 id="history-title">Ostatnie analizy</h2>
       {items.length === 0 ? (
         <p className="muted">
@@ -24,19 +28,19 @@ export function HistoryPanel({ items, onOpen, onClear }: Props) {
         </p>
       ) : (
         <>
-          <ul className="history">
+          <ul>
             {items.map((item) => (
               <li key={item.meta.analyzedAt}>
                 <button type="button" className="history-item" onClick={() => onOpen(item)}>
-                  <span className="file-name">{item.document.fileName}</span>
-                  <span className="muted small">
+                  <b>{item.document.fileName}</b>
+                  <span>
                     {item.document.type} · {formatWhen(item.meta.analyzedAt)}
                   </span>
                 </button>
               </li>
             ))}
           </ul>
-          <button type="button" className="button ghost" onClick={onClear}>
+          <button type="button" className="textlink" onClick={onClear}>
             Wyczyść historię
           </button>
         </>

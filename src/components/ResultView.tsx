@@ -1,299 +1,408 @@
-import { useEffect, useRef, useState } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react';
 import type { Analysis } from '../../shared/schema';
-import { downloadJson, formatAmount, formatDate, formatSource, toJsonText } from '../lib/format';
-import { DISCREPANCY_LABELS, DiscrepancySection, ImportantIssues } from './Discrepancies';
+import { locateText, type PageLayout } from '../lib/locate';
+import { openPdf } from '../lib/pdf';
+import { buildSpots, marksOnPage, type ReaderView, type Target } from '../lib/targets';
+import { PageView } from './PageView';
+import { Reader } from './Reader';
+import { ResultPanel } from './ResultPanel';
 
 interface Props {
   analysis: Analysis;
-  onReset: () => void;
-  /** Ponowna analiza tego samego pliku albo null, gdy pliku już nie ma (wynik z historii). */
+  /** Plik PDF do podglądu albo null, gdy wynik otwarto z historii (plik nie jest tam zapisany). */
+  file: File | null;
+  /** Położenie tekstu na stronach, potrzebne do podświetleń. Puste dla wyniku z historii. */
+  layouts: PageLayout[];
+  /** Ponowna analiza tego samego pliku albo null, gdy pliku już nie ma. */
   onRetry: (() => void) | null;
 }
 
-/** Znacznik przy wartości, której kod nie odnalazł na wskazanej stronie dokumentu. */
-function Unverified() {
-  return <span className="badge warn">Niepotwierdzone</span>;
-}
+/** Szerokość lewego panelu w procentach: wartość początkowa, granice i krok strzałek. */
+const SPLIT = { start: 46, min: 30, max: 68, step: 2 };
 
-/** Uwaga pod opisem pozycji, gdy opis wymienia coś, czego dokument nie podaje w tym miejscu. */
-function ContextIssue({ issue }: { issue: string | null }) {
-  if (!issue) return null;
-  return (
-    <span className="issue">
-      <strong>Opis do sprawdzenia.</strong> {issue}
-    </span>
-  );
+/** Ile milisekund kursor musi postać na pozycji, zanim podgląd pokaże jej źródło. */
+const HOVER_DELAY = 95;
+
+/** Ile kroków pamięta przycisk "Cofnij". */
+const TRAIL_LIMIT = 30;
+
+/** Widok początkowy: pierwsza strona bez wskazanego miejsca. */
+const FIRST_PAGE: ReaderView = {
+  mode: 'page',
+  page: 1,
+  activeKey: null,
+  issueId: null,
+  extra: null,
+  note: null,
+  origin: null,
+  aim: 0,
+};
+
+/**
+ * Otwiera plik PDF do podglądu i zamyka go, gdy wynik znika z ekranu (zwalnia pamięć).
+ * Otwieranie trwa w tle: wynik analizy jest widoczny od razu i nie czeka na podgląd.
+ */
+function usePdf(file: File | null) {
+  const [state, setState] = useState<{ pdf: PDFDocumentProxy | null; failed: boolean }>({
+    pdf: null,
+    failed: false,
+  });
+  useEffect(() => {
+    if (!file) return;
+    let closed = false;
+    let opened: PDFDocumentProxy | null = null;
+    openPdf(file).then(
+      (pdf) => {
+        if (closed) {
+          void pdf.loadingTask.destroy();
+        } else {
+          opened = pdf;
+          setState({ pdf, failed: false });
+        }
+      },
+      () => {
+        if (!closed) setState({ pdf: null, failed: true });
+      },
+    );
+    return () => {
+      closed = true;
+      void opened?.loadingTask.destroy();
+    };
+  }, [file]);
+  return state;
 }
 
 /**
- * Widok wyniku (F-05): dane dokumentu, ostrzeżenia, podsumowanie, tabele, podgląd JSON
- * i pobranie pliku. Wszystko jest wypisywane jako zwykły tekst. React sam zabezpiecza
- * znaki specjalne, więc treść z PDF nie może wstrzyknąć kodu HTML na stronę.
+ * Bezpiecznik podglądu: gdy rysowanie dokumentu się wysypie, zamiast pustego ekranu zostaje
+ * komunikat, a wyniki po lewej działają dalej. React wymaga do tego komponentu-klasy.
  */
-export function ResultView({ analysis, onReset, onRetry }: Props) {
-  const { document: doc, findings, meta } = analysis;
-  const heading = useRef<HTMLHeadingElement>(null);
-  const jsonBox = useRef<HTMLPreElement>(null);
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
-  // Czy lista rozbieżności jest rozwinięta w całości (domyślnie widać pierwsze pozycje).
-  const [showAll, setShowAll] = useState(false);
-  // Wynik jest niepełny (nieodczytane strony, awaria OCR albo urwana odpowiedź modelu):
-  // wtedy pod ostrzeżeniami jest przycisk ponowienia analizy.
-  const incomplete =
-    meta.pagesOcrFailed.length > 0 ||
-    meta.pagesUnreadable.length > 0 ||
-    findings.some((finding) => finding.type === 'dates_missing');
-  const json = toJsonText(analysis);
-  const warnings = findings.filter((finding) => finding.severity === 'warning');
-  const notes = findings.filter((finding) => finding.severity === 'info');
-  const important = analysis.discrepancies.filter((item) => item.severity === 'high');
+class PreviewGuard extends Component<{ children: ReactNode }, { broken: boolean }> {
+  override state = { broken: false };
 
-  /** Odnośniki z wiersza tabeli do rozbieżności, które dotyczą tej kwoty albo daty. */
-  const linksFor = (id: string) =>
-    analysis.discrepancies
-      .filter((item) => id !== '' && item.related.includes(id))
-      .map((item) => (
-        <a key={item.id} className="issue" href={`#${item.id}`} onClick={() => setShowAll(true)}>
-          {DISCREPANCY_LABELS[item.kind]}: zobacz rozbieżność
-        </a>
-      ));
-
-  // Po pokazaniu wyniku przenosimy fokus na nagłówek: użytkownik klawiatury
-  // i czytnika ekranu od razu wie, że analiza się zakończyła.
-  useEffect(() => {
-    heading.current?.focus();
-  }, [analysis]);
-
-  /**
-   * Kopiuje JSON do schowka i na chwilę pokazuje potwierdzenie.
-   * Przeglądarka może odmówić dostępu do schowka: wtedy zaznaczamy cały podgląd,
-   * żeby wystarczyło wcisnąć Ctrl+C, i mówimy o tym użytkownikowi.
-   */
-  async function copyJson() {
-    try {
-      await navigator.clipboard.writeText(json);
-      setCopyState('copied');
-      setTimeout(() => setCopyState('idle'), 2000);
-    } catch {
-      if (jsonBox.current) window.getSelection()?.selectAllChildren(jsonBox.current);
-      setCopyState('failed');
-    }
+  /** Wywoływane przez React, gdy komponent w środku zgłosi błąd. */
+  static getDerivedStateFromError() {
+    return { broken: true };
   }
 
-  return (
-    <article className="result">
-      <section className="card" aria-labelledby="result-title">
-        <p className="muted small file-name">{doc.fileName}</p>
-        <h1 id="result-title" ref={heading} tabIndex={-1}>
-          {doc.title ?? 'Dokument bez tytułu'}
-        </h1>
-        <dl className="facts">
-          <div>
-            <dt>Typ</dt>
-            <dd>{doc.type}</dd>
-          </div>
-          <div>
-            <dt>Data dokumentu</dt>
-            <dd>{doc.date ? formatDate(doc.date) : 'brak w dokumencie'}</dd>
-          </div>
-          <div>
-            <dt>Strony</dt>
-            <dd>{doc.pages}</dd>
-          </div>
-          <div>
-            <dt>Język</dt>
-            <dd>{doc.language}</dd>
-          </div>
-        </dl>
-        <div className="actions">
-          <button type="button" className="button primary" onClick={() => downloadJson(analysis)}>
-            Pobierz JSON
-          </button>
-          <button type="button" className="button ghost" onClick={onReset}>
-            Nowa analiza
-          </button>
-        </div>
-      </section>
-
-      {warnings.length > 0 && (
-        <section className="card" aria-labelledby="warnings-title">
-          <h2 id="warnings-title">Ostrzeżenia</h2>
-          <ul className="findings">
-            {warnings.map((finding) => (
-              <li key={finding.type + finding.description} className="finding warn">
-                <strong>Uwaga: {finding.title}.</strong> {finding.description}
-              </li>
-            ))}
-          </ul>
-          {incomplete && onRetry && (
-            <div className="actions">
-              <button type="button" className="button primary" onClick={onRetry}>
-                Ponów analizę tego pliku
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-
-      <ImportantIssues items={important} onOpen={() => setShowAll(true)} />
-
-      <section className="card" aria-labelledby="summary-title">
-        <h2 id="summary-title">Podsumowanie</h2>
-        <p>{analysis.summary}</p>
-        <h3>Kluczowe punkty</h3>
-        <ul>
-          {analysis.keyPoints.map((point) => (
-            <li key={point}>{point}</li>
-          ))}
-        </ul>
-      </section>
-
-      <DiscrepancySection
-        analysis={analysis}
-        showAll={showAll}
-        onShowAll={() => setShowAll(true)}
-      />
-
-      <section className="card" aria-labelledby="amounts-title">
-        <h2 id="amounts-title">Kwoty</h2>
-        <p className="muted small">
-          Wartość, walutę i stronę aplikacja sprawdza z cytatem. Opis („Czego dotyczy”) pisze model
-          AI.
+  /** Pokazuje podgląd albo komunikat zastępczy. */
+  override render() {
+    if (this.state.broken) {
+      return (
+        <p className="loading-doc" role="alert">
+          Podgląd dokumentu przestał działać. Wyniki po lewej są kompletne i można je pobrać.
         </p>
-        {analysis.amounts.length === 0 ? (
-          <p className="muted">W dokumencie nie znaleziono kwot.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Kwota</th>
-                  <th scope="col">Czego dotyczy</th>
-                  <th scope="col">Źródło</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analysis.amounts.map((amount, index) => (
-                  <tr
-                    key={`${amount.value}-${amount.currency}-${index}`}
-                    id={amount.id || undefined}
-                  >
-                    <td className="nowrap">
-                      {formatAmount(amount.value, amount.currency)}
-                      {!amount.verified && <Unverified />}
-                    </td>
-                    <td>
-                      {amount.context}
-                      {amount.quote && <span className="quote">„{amount.quote}”</span>}
-                      <ContextIssue issue={amount.contextIssue} />
-                      {linksFor(amount.id)}
-                    </td>
-                    <td className="nowrap muted">
-                      {formatSource(amount.sourcePage, amount.sourceType)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="dates-title">
-        <h2 id="dates-title">Daty</h2>
-        {analysis.dates.length === 0 ? (
-          <p className="muted">W dokumencie nie znaleziono dat.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Data</th>
-                  <th scope="col">Czego dotyczy</th>
-                  <th scope="col">Źródło</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analysis.dates.map((date, index) => (
-                  <tr key={`${date.date}-${index}`} id={date.id || undefined}>
-                    <td className="nowrap">
-                      {formatDate(date.date)}
-                      {!date.verified && <Unverified />}
-                    </td>
-                    <td>
-                      {date.context}
-                      {date.quote && <span className="quote">„{date.quote}”</span>}
-                      <ContextIssue issue={date.contextIssue} />
-                      {linksFor(date.id)}
-                    </td>
-                    <td className="nowrap muted">
-                      {formatSource(date.sourcePage, date.sourceType)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="card" aria-labelledby="entities-title">
-        <h2 id="entities-title">Podmioty i słowa kluczowe</h2>
-        <h3>Organizacje</h3>
-        <TagList items={analysis.entities.organizations} empty="Brak organizacji w dokumencie." />
-        <h3>Osoby</h3>
-        <TagList items={analysis.entities.people} empty="Brak osób w dokumencie." />
-        <h3>Słowa kluczowe</h3>
-        <TagList items={analysis.keywords} empty="Brak słów kluczowych." />
-      </section>
-
-      {notes.length > 0 && (
-        <section className="card" aria-labelledby="notes-title">
-          <h2 id="notes-title">Informacje o analizie</h2>
-          <ul className="findings">
-            {notes.map((finding) => (
-              <li key={finding.type + finding.description} className="finding">
-                <strong>{finding.title}.</strong> {finding.description}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      <section className="card" aria-labelledby="json-title">
-        <div className="section-head">
-          <h2 id="json-title">Podgląd JSON</h2>
-          <button type="button" className="button ghost" onClick={() => void copyJson()}>
-            {copyState === 'copied' ? 'Skopiowano' : 'Kopiuj'}
-          </button>
-        </div>
-        {copyState === 'failed' && (
-          <p className="small" role="status">
-            Przeglądarka nie pozwoliła skopiować automatycznie. Podgląd został zaznaczony: wciśnij
-            Ctrl+C (na Macu ⌘+C) albo użyj przycisku „Pobierz JSON”.
-          </p>
-        )}
-        {/* tabIndex pozwala przewijać podgląd strzałkami na klawiaturze */}
-        <pre className="json" ref={jsonBox} tabIndex={0} aria-label="Wynik analizy w formacie JSON">
-          {json}
-        </pre>
-        <p className="muted small">
-          Model: {analysis.meta.model} · czas analizy:{' '}
-          {(analysis.meta.durationMs / 1000).toFixed(1).replace('.', ',')} s
-        </p>
-      </section>
-    </article>
-  );
+      );
+    }
+    return this.props.children;
+  }
 }
 
-/** Lista krótkich etykiet (osoby, organizacje, słowa kluczowe) albo tekst, gdy jest pusta. */
-function TagList({ items, empty }: { items: string[]; empty: string }) {
-  if (items.length === 0) return <p className="muted">{empty}</p>;
+/**
+ * Ekran wyniku: po lewej dane (ResultPanel), po prawej dokument (Reader).
+ * Ten komponent trzyma to, co łączy obie części: które miejsce jest wskazane, czy podgląd
+ * jest zatrzymany, historię do cofania, szerokość paneli i drugi podgląd "Obok".
+ * Wskazywanie niczego nie wysyła do serwera ani do modelu AI: korzysta z danych
+ * policzonych podczas analizy.
+ * Wynik z historii nie ma pliku, więc pokazuje same dane, w jednej kolumnie.
+ */
+export function ResultView({ analysis, file, layouts, onRetry }: Props) {
+  const { pdf, failed } = usePdf(file);
+  const spots = useMemo(() => buildSpots(analysis), [analysis]);
+  const marks = useMemo(
+    () => layouts.flatMap((layout) => marksOnPage(spots, layouts, layout.page)),
+    [spots, layouts],
+  );
+
+  const [view, setView] = useState<ReaderView>(FIRST_PAGE);
+  const [pinned, setPinned] = useState(false);
+  const [trail, setTrail] = useState<ReaderView[]>([]);
+  // Klucz miejsca otwartego w drugim podglądzie ("Obok") albo null.
+  const [beside, setBeside] = useState<string | null>(null);
+  const [split, setSplit] = useState(SPLIT.start);
+  // Na telefonie widać jedną część naraz: wyniki albo dokument.
+  const [showDocument, setShowDocument] = useState(false);
+  const workspace = useRef<HTMLElement>(null);
+  const hover = useRef(0);
+  const aim = useRef(0);
+
+  /**
+   * Zamienia wskazaną pozycję na widok dokumentu. "stamp" to kolejny numer wskazania:
+   * jego zmiana każe podglądowi przewinąć się do wskazanego miejsca.
+   */
+  const toView = useCallback(
+    (target: Target, current: ReaderView, stamp: number): ReaderView => {
+      const base = { ...FIRST_PAGE, aim: stamp };
+      if (target.kind === 'spot') {
+        const spot = spots.find((entry) => entry.key === target.key);
+        if (!spot) return current;
+        return { ...base, page: spot.page, activeKey: spot.key, origin: spot.owner };
+      }
+      if (target.kind === 'issue') {
+        const item = analysis.discrepancies.find((entry) => entry.id === target.id);
+        if (!item) return current;
+        return {
+          ...base,
+          mode: 'issue',
+          page: Math.min(...item.sources.map((source) => source.page)),
+          issueId: item.id,
+          origin: item.id,
+        };
+      }
+      if (target.kind === 'page') {
+        return { ...base, page: target.page, note: target.note, origin: target.origin };
+      }
+      // Nazwa osoby, firmy albo słowo: szukamy pierwszego wystąpienia w tekście stron.
+      const found = locateText(layouts, target.text);
+      if (!found) {
+        return {
+          ...base,
+          page: current.page,
+          origin: target.origin,
+          note: `Nie znaleziono „${target.text}” w odczytanym tekście stron. W dokumencie ta nazwa może być zapisana w innej formie.`,
+        };
+      }
+      return {
+        ...base,
+        page: found.page,
+        activeKey: 'search',
+        origin: target.origin,
+        extra: {
+          key: 'search',
+          owner: target.origin,
+          page: found.page,
+          quote: target.text,
+          tone: 'fact',
+          label: `Pierwsze wystąpienie w tekście dokumentu (strona ${found.page}):`,
+          boxes: found.boxes,
+          precision: found.precision,
+        },
+      };
+    },
+    [analysis, layouts, spots],
+  );
+
+  /** Kursor odjechał: odwołuje podgląd, który jeszcze nie zdążył się pokazać. */
+  const leave = useCallback(() => window.clearTimeout(hover.current), []);
+
+  /** Najechanie albo fokus: po krótkiej chwili pokazuje źródło, o ile podgląd nie jest zatrzymany. */
+  const preview = useCallback(
+    (target: Target) => {
+      window.clearTimeout(hover.current);
+      if (pinned) return;
+      hover.current = window.setTimeout(() => {
+        const stamp = (aim.current += 1);
+        setView((current) => toView(target, current, stamp));
+      }, HOVER_DELAY);
+    },
+    [pinned, toView],
+  );
+
+  /** Przechodzi do nowego widoku i zapamiętuje poprzedni dla przycisku "Cofnij". */
+  const go = useCallback(
+    (next: (current: ReaderView) => ReaderView, pin: boolean) => {
+      window.clearTimeout(hover.current);
+      setTrail((steps) => [...steps.slice(-TRAIL_LIMIT + 1), view]);
+      setView(next);
+      setPinned(pin);
+    },
+    [view],
+  );
+
+  /** Kliknięcie pozycji: pokazuje źródło, zatrzymuje podgląd, a na telefonie otwiera dokument. */
+  const pin = useCallback(
+    (target: Target) => {
+      const stamp = (aim.current += 1);
+      go((current) => toView(target, current, stamp), true);
+      setShowDocument(true);
+    },
+    [go, toView],
+  );
+
+  /** Wskazanie podświetlenia w samym dokumencie. Strona zostaje na miejscu, nie przewijamy jej. */
+  const pick = useCallback(
+    (key: string, pinIt: boolean) => {
+      const spot = spots.find((entry) => entry.key === key);
+      if (!spot || (pinned && !pinIt)) return;
+      const next = (current: ReaderView): ReaderView => ({
+        ...current,
+        mode: 'page',
+        issueId: null,
+        activeKey: key,
+        origin: spot.owner,
+        extra: null,
+        note: null,
+      });
+      if (!pinIt) {
+        setView(next);
+        return;
+      }
+      go(next, true);
+      // Pokazuje po lewej wiersz, do którego należy kliknięte miejsce.
+      document.getElementById(`row-${spot.owner}`)?.scrollIntoView({ block: 'nearest' });
+    },
+    [go, pinned, spots],
+  );
+
+  /** Pokazuje wybraną stronę bez wskazanego miejsca (strzałki i lista stron w podglądzie). */
+  const showPage = useCallback(
+    (page: number) => {
+      const stamp = (aim.current += 1);
+      go(() => ({ ...FIRST_PAGE, page, aim: stamp }), false);
+    },
+    [go],
+  );
+
+  /** Cofa do poprzedniego widoku dokumentu. */
+  const undo = useCallback(() => {
+    const previous = trail[trail.length - 1];
+    if (!previous) return;
+    setTrail(trail.slice(0, -1));
+    setView(previous);
+    setPinned(false);
+  }, [trail]);
+
+  // Esc zwalnia kolejno: drugi podgląd, zatrzymanie, widok wycinków rozbieżności.
+  useEffect(() => {
+    /** Obsługa klawisza Esc w całym ekranie wyniku. */
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      if (beside) setBeside(null);
+      else if (pinned) setPinned(false);
+      else if (view.mode === 'issue') setView({ ...view, mode: 'page', issueId: null });
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [beside, pinned, view]);
+
+  // Po zamknięciu wyniku nie zostawiamy odliczania podglądu w tle.
+  useEffect(() => () => window.clearTimeout(hover.current), []);
+
+  /** Przeciąganie suwaka między panelami: szerokość lewego panelu idzie za kursorem. */
+  function dragSplit(event: PointerEvent<HTMLDivElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId) || !workspace.current) return;
+    const box = workspace.current.getBoundingClientRect();
+    const percent = ((event.clientX - box.left) / box.width) * 100;
+    setSplit(Math.round(Math.max(SPLIT.min, Math.min(SPLIT.max, percent))));
+  }
+
+  /** Suwak z klawiatury: strzałki zmieniają szerokość, Home wraca do ustawienia początkowego. */
+  function keySplit(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowLeft') setSplit(Math.max(SPLIT.min, split - SPLIT.step));
+    else if (event.key === 'ArrowRight') setSplit(Math.min(SPLIT.max, split + SPLIT.step));
+    else if (event.key === 'Home') setSplit(SPLIT.start);
+    else return;
+    event.preventDefault();
+  }
+
+  const besideSpot = spots.find((spot) => spot.key === beside);
+  const className = ['workspace', file ? '' : 'solo', showDocument ? 'show-doc' : '']
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <ul className="tags">
-      {items.map((item) => (
-        <li key={item}>{item}</li>
-      ))}
-    </ul>
+    <main className={className} ref={workspace} style={{ '--split': `${split}%` } as CSSProperties}>
+      <div className="left">
+        <ResultPanel
+          analysis={analysis}
+          link={{
+            linked: file !== null && !failed,
+            current: view.origin,
+            onPreview: preview,
+            onLeave: leave,
+            onPin: pin,
+          }}
+          onRetry={onRetry}
+          onShowDocument={() => setShowDocument(true)}
+        />
+        {pdf && besideSpot && (
+          <section className={`second tone-${besideSpot.tone}`} aria-label="Porównanie źródeł">
+            <div className="backbar">
+              <b>Porównanie źródeł · strona {besideSpot.page}</b>
+              <button type="button" className="close" onClick={() => setBeside(null)}>
+                <span aria-hidden="true">×</span> Zamknij i wróć do wyników
+              </button>
+            </div>
+            <PageView
+              pdf={pdf}
+              page={besideSpot.page}
+              zoom={100}
+              marks={marks.filter((mark) => mark.page === besideSpot.page)}
+              activeKey={besideSpot.key}
+              relatedKeys={[]}
+              aim={0}
+              interactive={false}
+              jumps={[]}
+              onPick={pick}
+              onLeave={leave}
+              onGo={() => undefined}
+              onBeside={() => undefined}
+            />
+            <p className="desc">
+              <b>{besideSpot.label}</b> „{besideSpot.quote}”
+            </p>
+          </section>
+        )}
+      </div>
+
+      {file && (
+        <>
+          <div
+            className="split"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Szerokość panelu wyników"
+            aria-valuemin={SPLIT.min}
+            aria-valuemax={SPLIT.max}
+            aria-valuenow={split}
+            tabIndex={0}
+            onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+            onPointerMove={dragSplit}
+            onDoubleClick={() => setSplit(SPLIT.start)}
+            onKeyDown={keySplit}
+          />
+          <section className="reader" aria-label="Dokument">
+            {pdf ? (
+              <PreviewGuard>
+                <Reader
+                  pdf={pdf}
+                  analysis={analysis}
+                  spots={spots}
+                  marks={marks}
+                  view={view}
+                  pinned={pinned}
+                  canUndo={trail.length > 0}
+                  onUndo={undo}
+                  onPage={showPage}
+                  onPick={pick}
+                  onLeave={leave}
+                  onGo={(key) => pin({ kind: 'spot', key })}
+                  onBeside={setBeside}
+                  onUnpin={() => setPinned(false)}
+                  onShowResults={() => setShowDocument(false)}
+                />
+              </PreviewGuard>
+            ) : (
+              <p className="loading-doc" role="status">
+                {failed
+                  ? 'Nie udało się otworzyć podglądu dokumentu. Wyniki po lewej są kompletne.'
+                  : 'Otwieram podgląd dokumentu…'}
+              </p>
+            )}
+          </section>
+        </>
+      )}
+    </main>
   );
 }

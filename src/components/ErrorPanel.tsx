@@ -11,19 +11,22 @@ interface Props {
  */
 export function ErrorPanel({ message, onRetry, onReset }: Props) {
   return (
-    <section className="card error" role="alert" aria-labelledby="error-title">
-      <h2 id="error-title">Nie udało się przeanalizować dokumentu</h2>
-      <p>{message}</p>
-      <div className="actions">
-        {onRetry && (
-          <button type="button" className="button primary" onClick={onRetry}>
-            Spróbuj ponownie
+    <main className="stage">
+      <section className="panel error" role="alert" aria-labelledby="error-title">
+        <p className="mono">Analiza przerwana</p>
+        <h1 id="error-title">Nie udało się przeanalizować dokumentu</h1>
+        <p>{message}</p>
+        <div className="row-actions">
+          {onRetry && (
+            <button type="button" className="primary" onClick={onRetry}>
+              Spróbuj ponownie
+            </button>
+          )}
+          <button type="button" className="textlink" onClick={onReset}>
+            Wybierz inny plik
           </button>
-        )}
-        <button type="button" className="button ghost" onClick={onReset}>
-          Wybierz inny plik
-        </button>
-      </div>
-    </section>
+        </div>
+      </section>
+    </main>
   );
 }

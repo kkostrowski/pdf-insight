@@ -135,7 +135,7 @@ describe('findQuote', () => {
   it('podaje położenie cytatu na stronie i jego najbliższe otoczenie', () => {
     const page = 'Hosting: 730 USD rocznie';
     const match = findQuote(page, 'Hosting: 730');
-    expect(match).toEqual({ start: 0, end: 12 });
+    expect(match).toMatchObject({ start: 0, end: 12 });
     expect(textAround(page, match!)).toContain('USD');
   });
 

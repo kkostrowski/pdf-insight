@@ -16,6 +16,7 @@
     "dev:server": "npm run build:server && node --env-file=.env server/dist/server.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
