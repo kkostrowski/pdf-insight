@@ -148,11 +148,61 @@ describe('Potwierdzanie wartości w miejscu cytatu', () => {
     expect(result.amounts.some((a) => a.verified)).toBe(false);
   });
 
-  it('angielski zapis z przecinkiem tysięcy nadal jest potwierdzany', () => {
-    const result = amountsFor('Total due: USD 2,400 by June', [
+  it.each([
+    ['Cost 1,350,000 USD', 1350, 'USD'],
+    ['Koszt 1.350.000 PLN', 1350, 'PLN'],
+    ['Cost 1,350,000.50 USD', 1350, 'USD'],
+    ['Cost 2,750 million USD', 2750, 'USD'],
+  ] as const)('z zapisu "%s" nie potwierdza samego początku liczby', (text, value, currency) => {
+    const result = amountsFor(text, [{ value, currency, quote: text }]);
+    expect(result.amounts.some((a) => a.verified)).toBe(false);
+  });
+
+  it.each([
+    ['Cost 1,350,000 USD', 1350000, 'USD'],
+    ['Koszt 1.350.000 PLN', 1350000, 'PLN'],
+    ['Total 1,350.00 USD', 1350, 'USD'],
+    ['Razem 1.350,00 PLN', 1350, 'PLN'],
+    ['Budget 1,350,000.50 USD', 1350000.5, 'USD'],
+    ['Fee USD 12.50 per unit. Budget 2,750 million USD', 2750000000, 'USD'],
+  ] as const)('zapis "%s" potwierdza pełną kwotę', (text, value, currency) => {
+    const result = amountsFor(text, [{ value, currency, quote: text }]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[value, true]]);
+  });
+
+  it.each([2.4, 2400])(
+    'zapis "2,400" bez innych liczb w dokumencie nie potwierdza wartości %s',
+    (value) => {
+      const result = amountsFor('Total due: USD 2,400 by June', [
+        { value, currency: 'USD', quote: 'Total due: USD 2,400' },
+      ]);
+      expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[value, false]]);
+    },
+  );
+
+  it.each([
+    // Ułamki pisane kropką albo przecinek w roli grup tysięcy: "2,400" to dwa tysiące czterysta.
+    ['Fee USD 12.50 per unit. Total due: USD 2,400 by June', 'Total due: USD 2,400', 2400, 2.4],
+    ['Budget USD 3,600,000. Total due: USD 2,400 by June', 'Total due: USD 2,400', 2400, 2.4],
+    // Ułamki pisane przecinkiem: "2,400" to dwa i cztery dziesiąte, a "2.400" to dwa tysiące.
+    ['Stawka 12,50 USD za sztukę. Dopłata USD 2,400 za kilogram', 'Dopłata USD 2,400', 2.4, 2400],
+    ['Stawka 12,50 USD za sztukę. Dopłata USD 2.400 łącznie', 'Dopłata USD 2.400', 2400, 2.4],
+  ] as const)(
+    'dwuznaczny zapis czyta tak, jak dokument pisze inne liczby: "%s"',
+    (text, quote, right, wrong) => {
+      const verifiedFor = (value: number) =>
+        amountsFor(text, [{ value, currency: 'USD', quote }]).amounts.some((a) => a.verified);
+      expect(verifiedFor(right)).toBe(true);
+      expect(verifiedFor(wrong)).toBe(false);
+    },
+  );
+
+  it('przy sprzecznych zapisach liczb w dokumencie dwuznacznej kwoty nie potwierdza', () => {
+    const text = 'Rate 12,50 USD. Budget USD 3,600,000. Total due: USD 2,400 by June';
+    const result = amountsFor(text, [
       { value: 2400, currency: 'USD', quote: 'Total due: USD 2,400' },
     ]);
-    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[2400, true]]);
+    expect(result.amounts.map((a) => [a.value, a.verified])).toEqual([[2400, false]]);
   });
 
   it('znak, który po ujednoliceniu zmienia długość tekstu, nie przesuwa miejsca kwoty', () => {

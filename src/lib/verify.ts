@@ -35,19 +35,108 @@ const MONTHS: Record<string, number> = {};
 });
 
 /**
- * Zwraca możliwe wartości jednego zapisu liczby.
- * "148200,00" to 148200. "12,500" jest dwuznaczne (12,5 po polsku albo 12500 po angielsku),
- * więc zwracamy obie możliwości: wystarczy, że jedna zgodzi się z wartością od modelu.
+ * Rola przecinka i kropki w liczbach dokumentu, ustalona z zapisów, które da się
+ * przeczytać tylko w jeden sposób (patrz numberStyle).
  */
-function interpretations(raw: string): number[] {
+export interface NumberStyle {
+  /** Znaki, które w tym dokumencie na pewno grupują tysiące. */
+  thousands: Set<string>;
+  /** Znaki, które w tym dokumencie na pewno oddzielają ułamek. */
+  decimal: Set<string>;
+}
+
+/**
+ * Czyta zapis z kilkoma znakami ("1,250,000", "1.250,00"). Taki zapis ma jedno odczytanie:
+ * powtarzający się znak grupuje tysiące, a inny znak na końcu oddziela ułamek. Grupy muszą
+ * mieć po trzy cyfry; zapis, który tego nie spełnia ("1,25,000"), nie jest dla nas liczbą (null).
+ */
+function readGrouped(
+  compact: string,
+): { value: number; thousands: string; decimal: string | null } | null {
+  const marks = compact.replace(/\d/g, '');
+  const groups = compact.split(/[.,]/);
+  const thousands = marks[0];
+  const last = marks[marks.length - 1];
+  const decimal = last === thousands ? null : last;
+  const whole = decimal ? groups.slice(0, -1) : groups;
+  const valid =
+    [...marks.slice(0, -1)].every((mark) => mark === thousands) &&
+    /^[1-9]\d{0,2}$/.test(whole[0]) &&
+    whole.slice(1).every((group) => group.length === 3);
+  if (!valid) return null;
+  const fraction = decimal ? `.${groups[groups.length - 1]}` : '';
+  return { value: Number(whole.join('') + fraction), thousands, decimal };
+}
+
+/**
+ * Ustala, jak dokument zapisuje liczby. Dowodem są tylko zapisy jednoznaczne:
+ *  - "1,250,000" albo "1,250.00": pierwszy znak grupuje tysiące, a inny znak na końcu to ułamek,
+ *  - jedna albo dwie cyfry po znaku w liczbie stojącej przy walucie albo procencie
+ *    ("12,50 zł", "3.5%"): ten znak oddziela ułamek.
+ * Daty, godziny i numery punktów ("12.03.2026", "15.00", "2.1") dowodem nie są.
+ */
+export function numberStyle(text: string): NumberStyle {
+  const style: NumberStyle = { thousands: new Set(), decimal: new Set() };
+  const flat = flatten(text);
+  for (const token of flat.matchAll(/(?<![\d.,])\d+(?:[.,]\d+)+(?![.,]?\d)/g)) {
+    const marks = token[0].replace(/\d/g, '');
+    if (marks.length > 1) {
+      const grouped = readGrouped(token[0]);
+      if (grouped) style.thousands.add(grouped.thousands);
+      if (grouped?.decimal) style.decimal.add(grouped.decimal);
+      continue;
+    }
+    if (token[0].split(marks)[1].length > 2) continue;
+    const end = token.index + token[0].length;
+    const after = /^ ?(\S+)/.exec(flat.slice(end, end + 12))?.[1] ?? '';
+    const before =
+      /(\S+) ?$/.exec(flat.slice(Math.max(0, token.index - 8), token.index))?.[1] ?? '';
+    if (after.startsWith('%') || currenciesIn(after).size > 0 || currenciesIn(before).size > 0) {
+      style.decimal.add(marks);
+    }
+  }
+  return style;
+}
+
+/**
+ * Rozstrzyga, czym w tym dokumencie jest znak w zapisie typu "1,250": grupą tysięcy czy
+ * ułamkiem. Najpierw liczy się dowód o tym samym znaku. Gdy go nie ma, rozstrzyga drugi znak:
+ * dokument ma jeden znak ułamka, więc jeśli ułamki pisze kropką, przecinek grupuje tysiące.
+ * Brak dowodu albo dowody sprzeczne: null (nie zgadujemy).
+ */
+function roleOf(mark: string, style: NumberStyle): 'thousands' | 'decimal' | null {
+  const other = mark === ',' ? '.' : ',';
+  const groups = style.thousands.has(mark);
+  const splits = style.decimal.has(mark);
+  if (groups !== splits) return groups ? 'thousands' : 'decimal';
+  if (groups || style.thousands.has(other) === style.decimal.has(other)) return null;
+  return style.decimal.has(other) ? 'thousands' : 'decimal';
+}
+
+/**
+ * Zwraca możliwe wartości jednego zapisu liczby.
+ * "148200,00" to 148200, "1,250,000" to 1250000 (nigdy 1250). Dwuznaczny jest tylko zapis
+ * z jednym znakiem i dokładnie trzema cyframi po nim: "12,500" to 12,5 po polsku albo 12500
+ * po angielsku. Bez "style" zwracamy obie możliwości (do luźnych porównań tekstu). Ze "style"
+ * zostaje tylko odczytanie zgodne z zapisem liczb w dokumencie, a gdy dokument tego nie
+ * rozstrzyga: żadne. Nie patrzymy przy tym na wartość podaną przez model.
+ */
+function interpretations(raw: string, style?: NumberStyle): number[] {
   const compact = raw.replace(/ /g, '');
-  const lastSeparator = Math.max(compact.lastIndexOf(','), compact.lastIndexOf('.'));
-  if (lastSeparator === -1) return [Number(compact)];
-  const whole = compact.slice(0, lastSeparator).replace(/[.,]/g, '');
-  const fraction = compact.slice(lastSeparator + 1);
-  const values = [Number(`${whole}.${fraction}`)];
-  if (fraction.length === 3) values.push(Number(whole + fraction));
-  return values;
+  const marks = compact.replace(/\d/g, '');
+  if (marks.length === 0) return [Number(compact)];
+  if (marks.length > 1) {
+    const grouped = readGrouped(compact);
+    return grouped ? [grouped.value] : [];
+  }
+  const [whole, fraction] = compact.split(marks);
+  const asFraction = Number(`${whole}.${fraction}`);
+  if (fraction.length !== 3 || !/^[1-9]\d{0,2}$/.test(whole)) return [asFraction];
+  const asThousands = Number(whole + fraction);
+  if (!style) return [asFraction, asThousands];
+  const role = roleOf(marks, style);
+  if (role === null) return [];
+  return [role === 'thousands' ? asThousands : asFraction];
 }
 
 /**
@@ -156,10 +245,16 @@ export function expandedAmount(quote: string, value: number, currency: string): 
  * liczby z tekstu strony, a nie z cytatu: bierzemy tylko te, które w całości mieszczą się
  * w cytacie, i każdą razem z mnożnikiem stojącym za nią na stronie (także już poza cytatem).
  * Liczba ze znakiem procentu to nie kwota. Zapis dwuznaczny ("2,400": dwa i cztery dziesiąte
- * albo dwa tysiące czterysta) wystarczy, że zgodzi się w jednym z odczytań.
+ * albo dwa tysiące czterysta) czytamy tak, jak dokument zapisuje inne liczby ("style").
+ * Gdy dokument tego nie rozstrzyga, kwota zostaje bez potwierdzenia.
  * Pozycje cytatu odnoszą się do tekstu po normalizacji NFKC, więc tak samo czytamy stronę.
  */
-export function supportsAmount(pageText: string, match: QuoteMatch, value: number): boolean {
+export function supportsAmount(
+  pageText: string,
+  match: QuoteMatch,
+  value: number,
+  style: NumberStyle,
+): boolean {
   const text = pageText.normalize('NFKC');
   const parts = match.parts ?? [match];
   // Cała liczba: grupy po trzy cyfry oddzielone odstępem albo znakiem, potem ewentualny ułamek.
@@ -174,7 +269,7 @@ export function supportsAmount(pageText: string, match: QuoteMatch, value: numbe
     if (after.startsWith('%')) continue;
     const unit = /^(tys|mln|mld|thousand|million|billion)(?!\p{L})/iu.exec(after);
     const factor = unit ? MULTIPLIERS[unit[1].toLowerCase()] : 1;
-    const readings = interpretations(flatten(token[0]));
+    const readings = interpretations(flatten(token[0]), style);
     if (readings.some((reading) => Math.abs(reading * factor - value) < 0.005)) return true;
   }
   return false;

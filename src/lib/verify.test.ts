@@ -13,6 +13,7 @@ import {
   wordsBeside,
   hasNumber,
   numberCandidates,
+  numberStyle,
   usesMonthFirstDates,
 } from './verify';
 
@@ -31,6 +32,31 @@ describe('numberCandidates / hasNumber', () => {
     expect(hasNumber('total 1,250.00 USD', 1250)).toBe(true);
     expect(hasNumber('conversion 7.3%', 7.3)).toBe(true);
     expect([...numberCandidates('12,500')].sort((a, b) => a - b)).toEqual([12.5, 12500]);
+  });
+
+  it('zapis z kilkoma znakami ma jedno odczytanie, a błędne grupy nie są liczbą', () => {
+    expect([...numberCandidates('1,350,000')]).toEqual([1350000]);
+    expect([...numberCandidates('1.350.000')]).toEqual([1350000]);
+    expect([...numberCandidates('1.350.000,75')]).toEqual([1350000.75]);
+    expect(hasNumber('1,350,000 USD', 1350)).toBe(false);
+    expect([...numberCandidates('1,350,00')]).toEqual([]);
+  });
+
+  it('ustala rolę przecinka i kropki tylko z zapisów jednoznacznych', () => {
+    const roles = (text: string) => {
+      const style = numberStyle(text);
+      return { thousands: [...style.thousands].join(''), decimal: [...style.decimal].join('') };
+    };
+    expect(roles('Budget 3,600,000 USD')).toEqual({ thousands: ',', decimal: '' });
+    expect(roles('Total 1,350.00 USD')).toEqual({ thousands: ',', decimal: '.' });
+    expect(roles('Razem 1.350,00 zł')).toEqual({ thousands: '.', decimal: ',' });
+    expect(roles('Stawka 148 200,50 zł i 3,5%')).toEqual({ thousands: '', decimal: ',' });
+    expect(roles('Fee $12.50')).toEqual({ thousands: '', decimal: '.' });
+    // Data, godzina, numer punktu, wyliczenie i sam zapis dwuznaczny niczego nie dowodzą.
+    expect(roles('Dnia 12.03.2026 o godz. 15.00, pkt 2.1 oraz 3,4. Kwota 2,400 USD')).toEqual({
+      thousands: '',
+      decimal: '',
+    });
   });
 
   it('rozumie mnożniki', () => {

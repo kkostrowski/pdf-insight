@@ -22,6 +22,7 @@ import {
   hasNumber,
   mentionsMultiplier,
   numberCandidates,
+  numberStyle,
   sameWording,
   supportsAmount,
   textAround,
@@ -203,6 +204,8 @@ export function buildAnalysis(input: BuildInput): Analysis {
   const byPage = new Map(pages.map((page) => [page.page, page]));
   const fullText = pages.map((page) => page.text).join('\n');
   const monthFirst = usesMonthFirstDates(fullText);
+  // Jak dokument zapisuje liczby: czy przecinek i kropka grupują tysiące, czy oddzielają ułamek.
+  const style = numberStyle(fullText);
   const allDates = dateCandidates(fullText, monthFirst);
 
   /**
@@ -278,7 +281,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
         place !== null &&
         place.matches.every(
           (match) =>
-            supportsAmount(place.page.text, match, expanded) &&
+            supportsAmount(place.page.text, match, expanded, style) &&
             expandedAmount(
               textAround(place.page.text, match, 0),
               original.value,
@@ -291,7 +294,9 @@ export function buildAnalysis(input: BuildInput): Analysis {
       const verified =
         place !== null &&
         hasNumber(place.quote, amount.value) &&
-        place.matches.every((match) => supportsAmount(place.page.text, match, amount.value)) &&
+        place.matches.every((match) =>
+          supportsAmount(place.page.text, match, amount.value, style),
+        ) &&
         currencyAgrees(amount.currency, amount.value, [
           place.quote,
           textAround(place.page.text, place.matches[0]),
