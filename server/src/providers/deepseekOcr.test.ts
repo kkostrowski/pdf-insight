@@ -105,8 +105,8 @@ describe('readDeepseekResponse: wynik każdej wysłanej strony', () => {
     ]);
   });
 
-  it('brakująca strona to awaria tej strony', () => {
-    const answer = { page_count: 2, pages: [good(0), good(2)] };
+  it('strona, której przy poprawnych numerach nie ma na liście, to awaria tylko tej strony', () => {
+    const answer = { page_count: 3, pages: [good(0), good(2)] };
     expect(readDeepseekResponse(answer, 3).map((page) => page.status)).toEqual([
       'read',
       'failed',
@@ -114,13 +114,79 @@ describe('readDeepseekResponse: wynik każdej wysłanej strony', () => {
     ]);
   });
 
-  it('powtórzony numer i numer spoza zakresu nie są przypisywane żadnej stronie', () => {
-    const answer = { pages: [good(0), good(0), good(7), good(-1), { ...good(1), index: '1' }] };
-    expect(readDeepseekResponse(answer, 2)).toEqual([{ status: 'failed' }, { status: 'failed' }]);
+  it('strony w odwrotnej kolejności trafiają na swoje miejsca', () => {
+    const first = {
+      index: 0,
+      text: raw('text', [0, 0, 500, 100], 'Pierwsza'),
+      finish_reason: 'stop',
+    };
+    const second = {
+      index: 1,
+      text: raw('text', [0, 0, 500, 100], 'Druga'),
+      finish_reason: 'stop',
+    };
+    const outcomes = readDeepseekResponse({ page_count: 2, pages: [second, first] }, 2);
+    expect(outcomes).toMatchObject([
+      { status: 'read', blocks: [{ text: 'Pierwsza' }] },
+      { status: 'read', blocks: [{ text: 'Druga' }] },
+    ]);
   });
 
-  it('odpowiedź bez pola "index" czyta po kolei', () => {
-    const answer = { pages: [{ text, finish_reason: 'stop' }] };
-    expect(readDeepseekResponse(answer, 1)[0].status).toBe('read');
+  const allFailed = (count: number) => Array.from({ length: count }, () => ({ status: 'failed' }));
+  const unnumbered = { text, finish_reason: 'stop' };
+
+  it('pusta pozycja obok strony bez numeru nie przesuwa tej strony na pierwsze miejsce', () => {
+    expect(readDeepseekResponse({ pages: [null, unnumbered] }, 2)).toEqual(allFailed(2));
+    // Także z numerem: pusta pozycja znaczy, że lista jest uszkodzona, więc nie ufamy żadnej.
+    expect(readDeepseekResponse({ pages: [null, good(1)] }, 2)).toEqual(allFailed(2));
+  });
+
+  it('kilka stron bez numerów odrzuca w całości zamiast zgadywać po kolejności', () => {
+    expect(readDeepseekResponse({ pages: [unnumbered, unnumbered] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), unnumbered] }, 2)).toEqual(allFailed(2));
+  });
+
+  it('liczba stron w odpowiedzi inna niż wysłana odrzuca całą odpowiedź', () => {
+    // Usługa twierdzi, że plik miał 3 strony, a wysłaliśmy 2: numery mogą dotyczyć czegoś innego.
+    expect(readDeepseekResponse({ page_count: 3, pages: [good(0), good(1)] }, 2)).toEqual(
+      allFailed(2),
+    );
+    expect(readDeepseekResponse({ page_count: 1, pages: [good(0)] }, 2)).toEqual(allFailed(2));
+    // Więcej pozycji niż wysłanych stron.
+    expect(readDeepseekResponse({ pages: [good(0), good(1), good(2)] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), good(0)] }, 1)).toEqual(allFailed(1));
+  });
+
+  it('powtórzony numer, numer spoza zakresu i numer zapisany tekstem odrzucają całą odpowiedź', () => {
+    expect(readDeepseekResponse({ pages: [good(0), good(0)] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), good(7)] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), good(-1)] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), good(1.5)] }, 2)).toEqual(allFailed(2));
+    expect(readDeepseekResponse({ pages: [good(0), { ...good(1), index: '1' }] }, 2)).toEqual(
+      allFailed(2),
+    );
+  });
+
+  it('błąd jednej strony i tekst innego typu niż napis to awaria tylko tej strony', () => {
+    const answer = {
+      page_count: 3,
+      pages: [
+        good(0),
+        { index: 1, error: { message: 'x' }, text, finish_reason: 'stop' },
+        { index: 2, text: { value: 'nie napis' }, finish_reason: 'stop' },
+      ],
+    };
+    expect(readDeepseekResponse(answer, 3).map((page) => page.status)).toEqual([
+      'read',
+      'failed',
+      'failed',
+    ]);
+  });
+
+  it('jedna strona: numer może być pominięty albo równy 0, inny numer to awaria', () => {
+    expect(readDeepseekResponse({ pages: [unnumbered] }, 1)[0].status).toBe('read');
+    expect(readDeepseekResponse({ pages: [good(0)] }, 1)[0].status).toBe('read');
+    expect(readDeepseekResponse({ pages: [good(1)] }, 1)).toEqual(allFailed(1));
+    expect(readDeepseekResponse({ pages: [null] }, 1)).toEqual(allFailed(1));
   });
 });

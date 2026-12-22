@@ -65,42 +65,58 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/** Wynik jednej strony z odpowiedzi: treść, pusto, ucięte albo błąd. */
+function readPage(page: Record<string, unknown>): OcrPageOutcome {
+  if (page.error) return { status: 'failed' };
+  if (page.finish_reason === 'length') return { status: 'incomplete' };
+  // Tylko poprawnie zakończona strona z polem tekstowym jest odpowiedzią, której ufamy.
+  if (page.finish_reason !== 'stop' || typeof page.text !== 'string') return { status: 'failed' };
+  const blocks = parseDeepseekBlocks(page.text);
+  return blocks.length > 0 ? { status: 'read', blocks } : { status: 'empty' };
+}
+
 /**
  * Zamienia odpowiedź DeepSeek na wynik każdej z "expected" wysłanych stron, w kolejności
  * wysłania. Działa dla jednego obrazu i dla pliku wielostronicowego.
  *
  * Usługa po rozpoczęciu rozpoznawania zawsze odpowiada kodem 200, także gdy coś poszło źle.
- * Dlatego każdą stronę oceniamy osobno:
- *  - obiekt "error" albo brak listy stron: żadna strona nie jest odczytana,
- *  - strony szukamy po polu "index" (numeracja od 0). Brak strony, numer spoza zakresu
- *    albo powtórzony numer to błąd tej strony, a nie "pusta strona",
- *  - "finish_reason" inne niż "stop" oznacza, że tekst jest ucięty,
+ * Najgroźniejsza pomyłka to przypisanie tekstu nie tej stronie, dlatego zasady są ścisłe:
+ *  - obiekt "error", brak listy stron albo "page_count" inne niż liczba wysłanych stron:
+ *    żadna strona nie jest odczytana,
+ *  - przy wielu stronach każda zwrócona pozycja musi mieć własny numer "index" (od 0),
+ *    całkowity, w zakresie i niepowtórzony. Jedna pozycja bez numeru, pusta, z powtórzonym
+ *    albo obcym numerem oznacza, że nie wiemy, która treść jest czyja: odrzucamy całą
+ *    odpowiedź. Nigdy nie zgadujemy numeru z kolejności na liście,
+ *  - brak numeru wolno przyjąć tylko wtedy, gdy wysłano jedną stronę i wróciła jedna,
+ *  - strona, której przy poprawnych numerach po prostu nie ma na liście, jest jednoznacznym
+ *    brakiem: tylko ona dostaje wynik "failed" i tylko ją trzeba ponowić,
+ *  - "finish_reason" inne niż "stop" oznacza ucięty albo nieudany odczyt tej strony,
  *  - dopiero poprawnie zakończona strona bez tekstu jest wynikiem "pustym".
  */
 export function readDeepseekResponse(data: unknown, expected: number): OcrPageOutcome[] {
-  const outcomes: OcrPageOutcome[] = Array.from({ length: expected }, () => ({ status: 'failed' }));
-  if (!isRecord(data) || data.error || !Array.isArray(data.pages)) return outcomes;
+  const rejected = (): OcrPageOutcome[] =>
+    Array.from({ length: expected }, () => ({ status: 'failed' }));
+  if (!isRecord(data) || data.error || !Array.isArray(data.pages)) return rejected();
+  const pages: unknown[] = data.pages;
+  if (data.page_count != null && data.page_count !== expected) return rejected();
+  if (pages.length > expected) return rejected();
 
-  const pages = data.pages.filter(isRecord);
-  // Starsze odpowiedzi dla pojedynczego obrazu nie miały pola "index": wtedy liczy się kolejność.
-  const numbered = pages.some((page) => page.index !== undefined);
-  const seen = new Map<number, number>();
-  pages.forEach((page, position) => {
-    const index = numbered ? page.index : position;
-    if (typeof index === 'number') seen.set(index, (seen.get(index) ?? 0) + 1);
-  });
+  if (expected === 1) {
+    const page = pages[0];
+    if (pages.length !== 1 || !isRecord(page)) return rejected();
+    return page.index === undefined || page.index === 0 ? [readPage(page)] : rejected();
+  }
 
-  pages.forEach((page, position) => {
-    const index = numbered ? page.index : position;
-    if (typeof index !== 'number' || !Number.isInteger(index)) return;
-    if (index < 0 || index >= expected || seen.get(index) !== 1) return;
-    if (page.finish_reason === 'length') {
-      outcomes[index] = { status: 'incomplete' };
-    } else if (page.finish_reason === 'stop') {
-      const blocks = parseDeepseekBlocks(typeof page.text === 'string' ? page.text : '');
-      outcomes[index] = blocks.length > 0 ? { status: 'read', blocks } : { status: 'empty' };
-    }
-  });
+  const outcomes = rejected();
+  const seen = new Set<number>();
+  for (const page of pages) {
+    if (!isRecord(page)) return rejected();
+    const index = page.index;
+    if (typeof index !== 'number' || !Number.isInteger(index)) return rejected();
+    if (index < 0 || index >= expected || seen.has(index)) return rejected();
+    seen.add(index);
+    outcomes[index] = readPage(page);
+  }
   return outcomes;
 }
 
