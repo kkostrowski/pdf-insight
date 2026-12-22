@@ -1,4 +1,5 @@
 import type { Analysis } from '../../shared/schema';
+import { plural } from './format';
 
 // Zakres odczytu dokumentu w liczbach: ile stron przeczytano, ile porównano z obrazem,
 // a których nie. Ekran wyniku pokazuje te liczby zamiast ogólnego "sprawdzono".
@@ -72,6 +73,14 @@ export function checkScopeNote(analysis: Analysis): string | null {
       check.parts > 1
         ? `dokument sprawdzano osobno w ${check.parts} fragmentach, więc zapisy z różnych fragmentów nie zostały ze sobą porównane`
         : 'odpowiedź przyszła tylko na jedno z dwóch pytań kontrolnych',
+    );
+  }
+  // Kontrola może mieć status "zakończona", a mimo to nie objąć części par: status mówi
+  // tylko, że model odpowiedział na oba pytania. Pary bez obu cytatów nie da się sprawdzić.
+  if (check && check.pairsIncomplete > 0) {
+    const listed = check.pairsCompared + check.pairsIncomplete;
+    parts.push(
+      `model wypisał do porównania ${plural(listed, 'parę', 'pary', 'par')} zapisów, ale ${plural(check.pairsIncomplete, 'para nie miała', 'pary nie miały', 'par nie miało')} obu cytatów i nie dało się ${check.pairsIncomplete === 1 ? 'jej' : 'ich'} sprawdzić`,
     );
   }
   const unreadable = analysis.meta.pagesUnreadable;

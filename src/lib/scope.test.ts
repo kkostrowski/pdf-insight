@@ -132,6 +132,15 @@ describe('checkScopeNote: czego nie objęła kontrola rozbieżności', () => {
     expect(note).toBe('Poza kontrolą zostały strony 4–5, 8, bo nie udało się odczytać ich treści.');
   });
 
+  it('podaje liczbę par, których nie dało się sprawdzić, także przy statusie "zakończona"', () => {
+    const note = checkScopeNote(
+      analysisWith(3, { consistencyCheck: { ...check('completed', 1), pairsIncomplete: 7 } }),
+    );
+    expect(note).toBe(
+      'Model wypisał do porównania 11 par zapisów, ale 7 par nie miało obu cytatów i nie dało się ich sprawdzić.',
+    );
+  });
+
   it('to osobna sprawa niż porównanie stron z obrazem', () => {
     // Każda strona porównana z obrazem, a kontrola spójności i tak tylko częściowa.
     const analysis = analysisWith(2, {
