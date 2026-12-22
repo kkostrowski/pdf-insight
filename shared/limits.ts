@@ -10,16 +10,24 @@ export const MAX_PAGES = 300;
 // Każda strona dokumentu jest rysowana i idzie do odczytu obrazu (OCR): nie ma osobnego
 // limitu stron "do OCR". Zostają cztery niezależne granice, każdą można zmienić osobno:
 //  - ile stron może mieć dokument (MAX_PAGES, wyżej),
-//  - ile stron mieści jedna paczka, czyli jedno żądanie do serwera (OCR_PAGES_PER_REQUEST),
+//  - ile stron mieści jedna paczka, czyli jedno żądanie do serwera (OCR_PAGES_PER_REQUEST,
+//    a po stronie serwera górna granica OCR_REQUEST_MAX_PAGES),
 //  - ile danych mieści jedno żądanie (OCR_BATCH_CHARS, niżej),
 //  - ile wywołań usługi OCR serwer prowadzi naraz (ustawienie serwera ocrConcurrency).
 
 /**
- * Najwięcej stron w jednej paczce. Serwer sam odrzuca dłuższe listy. Zmierzone na 60 i 73
- * stronach: paczki po 15 stron wracały najpewniej (0–1 strona do ponowienia), przy 10 i 20
- * braków bywało więcej. To punkt startowy do dalszych pomiarów, nie ostateczna wartość.
+ * Ile stron przeglądarka wkłada do jednej paczki. Zmierzone na 60 i 73 stronach: paczki
+ * po 15 stron wracały najpewniej (0–1 strona do ponowienia), przy 10 i 20 braków bywało
+ * więcej. To punkt startowy do dalszych pomiarów, nie ostateczna wartość.
  */
 export const OCR_PAGES_PER_REQUEST = 15;
+
+/**
+ * Najwięcej stron, jakie serwer przyjmie w jednym żądaniu; dłuższą listę odrzuca. Jest
+ * wyższy niż rozmiar paczki z dwóch powodów: otwarta wcześniej, starsza wersja strony
+ * wysyła do 20 stron naraz, a porównanie paczek 15 i 20 wymaga wtedy zmiany jednej stałej.
+ */
+export const OCR_REQUEST_MAX_PAGES = 20;
 
 /** Najwięcej znaków tekstu w jednej analizie. Powyżej zwracamy błąd zamiast po cichu ucinać. */
 export const MAX_TEXT_CHARS = 600_000;

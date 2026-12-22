@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasEnoughContent, OCR_PAGES_PER_REQUEST } from './limits';
+import { hasEnoughContent, OCR_REQUEST_MAX_PAGES } from './limits';
 import {
   AnalysisSchema,
   CheckSchema,
@@ -391,8 +391,8 @@ describe('rozmowa z serwerem o odczycie obrazu stron', () => {
     const pages = (count: number) => ({
       pages: Array.from({ length: count }, (_, at) => ({ page: at + 1, image: 'A'.repeat(100) })),
     });
-    expect(OcrRequestSchema.safeParse(pages(OCR_PAGES_PER_REQUEST)).success).toBe(true);
-    expect(OcrRequestSchema.safeParse(pages(OCR_PAGES_PER_REQUEST + 1)).success).toBe(false);
+    expect(OcrRequestSchema.safeParse(pages(OCR_REQUEST_MAX_PAGES)).success).toBe(true);
+    expect(OcrRequestSchema.safeParse(pages(OCR_REQUEST_MAX_PAGES + 1)).success).toBe(false);
     expect(OcrRequestSchema.safeParse(pages(0)).success).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_PAGES, OCR_PAGES_PER_REQUEST } from './limits';
+import { MAX_PAGES, OCR_REQUEST_MAX_PAGES } from './limits';
 
 // Ten plik to "umowa" o kształcie danych. Zod sprawdza w trakcie działania programu,
 // czy dane (np. odpowiedź modelu AI) mają dokładnie taki kształt, jakiego oczekujemy.
@@ -132,7 +132,8 @@ export const PageContentSchema = z.enum(['text', 'image', 'mixed', 'none']);
  *  - unconfirmed: OCR nie zwrócił treści, choć na stronie coś widać albo plik ma tu tekst,
  *  - incomplete: odpowiedź OCR została ucięta,
  *  - failed: usługa OCR zawiodła,
- *  - skipped: strony nie wysłano do OCR (limit stron w długim dokumencie).
+ *  - skipped: strony nie wysłano do OCR. Występuje tylko w wynikach zapisanych w historii
+ *    przez starszą wersję, która miała limit stron; obecnie każda strona idzie do OCR.
  * Tylko dwa pierwsze oznaczają, że strona została sprawdzona.
  */
 export const PAGE_CHECKS = [
@@ -461,7 +462,7 @@ export const OcrRequestSchema = z.object({
   pages: z
     .array(z.object({ page: pageNumber, image: z.string().min(100).max(4_000_000) }))
     .min(1)
-    .max(OCR_PAGES_PER_REQUEST),
+    .max(OCR_REQUEST_MAX_PAGES),
 });
 
 /** Rodzaje bloków strony we wspólnym formacie aplikacji, niezależnym od dostawcy OCR. */

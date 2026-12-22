@@ -605,7 +605,7 @@ export function ResultPanel({ analysis, link, onRetry, onShowDocument }: Props) 
               {scope.fromImage.length > 0 &&
                 ` Treść odczytana ze skanu: ${pageRanges(scope.fromImage)}.`}
               {scope.textOnly.length > 0 &&
-                ` Tylko tekst z pliku, bez porównania z obrazem (limit stron): ${pageRanges(scope.textOnly)}.`}
+                ` Tylko tekst z pliku, bez porównania z obrazem (wynik starszej wersji z limitem stron): ${pageRanges(scope.textOnly)}.`}
               {scope.troubled.length > 0 &&
                 ` Tekst z pliku bez porównania, bo odczyt obrazu zawiódł albo był niepełny: ${pageRanges(scope.troubled)}.`}
               {scope.unreadable.length > 0 && ` Nieodczytane: ${pageRanges(scope.unreadable)}.`}

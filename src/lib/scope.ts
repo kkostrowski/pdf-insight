@@ -25,7 +25,7 @@ export interface ReadingScope {
   blank: number[];
   /** Strony, których treść pochodzi wyłącznie z obrazu (skany). */
   fromImage: number[];
-  /** Strony z tekstem z pliku, których nie wysłano do odczytu obrazu (limit stron). */
+  /** Strony z tekstem z pliku, których nie wysłano do odczytu obrazu (starsze wyniki z historii). */
   textOnly: number[];
   /** Strony z tekstem z pliku, dla których odczyt obrazu zawiódł albo był niepełny. */
   troubled: number[];

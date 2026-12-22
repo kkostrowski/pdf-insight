@@ -1,5 +1,5 @@
 import { hasEnoughContent, MAX_PAGES, MIN_WORDS } from '../../shared/limits';
-import type { Analysis } from '../../shared/schema';
+import { AnalysisSchema, type Analysis } from '../../shared/schema';
 import { postAnalyze, postOcrPack } from '../api/client';
 import { buildAnalysis } from './analysis';
 import type { PageLayout } from './locate';
@@ -126,6 +126,14 @@ export async function runAnalysis(
       ocrService: ocrTiming.measured ? Math.round(ocrTiming.service) : undefined,
       questions,
     };
+    // Pomiar dopisaliśmy po kontroli wyniku, więc schemat sprawdza całość jeszcze raz:
+    // na ekran i do pliku JSON trafia tylko to, co przeszło walidację.
+    if (!AnalysisSchema.safeParse(analysis).success) {
+      throw new AppError(
+        'Wynik analizy nie przeszedł kontroli poprawności. Spróbuj ponownie.',
+        true,
+      );
+    }
     const layouts = natives.map((native) => {
       const read = reads.get(native.page);
       return {
