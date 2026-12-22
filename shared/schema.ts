@@ -351,6 +351,11 @@ export const AnalysisSchema = z.object({
         severity: z.enum(['high', 'medium', 'info']).default('info'),
         // Aplikacja niczego nie rozstrzyga: pozycja jest do sprawdzenia albo tylko informacją.
         status: z.enum(['needs_review', 'information']).default('needs_review'),
+        // Pewność to co innego niż waga. confirmed: różnicę wyliczyła aplikacja przy jawnych
+        // założeniach (termin). possible: wskazał ją model, cytaty są odnalezione, ale tego,
+        // czy oba dotyczą tej samej sprawy, aplikacja nie umie sprawdzić. null: zwykłe
+        // powiązanie zapisów (np. aneks zmienia stawkę), które nie jest błędem.
+        certainty: z.enum(['confirmed', 'possible']).nullable().default(null),
         subject: z.string().nullable().default(null),
         description: text,
         sources: z.array(source).min(2),

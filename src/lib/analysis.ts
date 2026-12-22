@@ -7,6 +7,7 @@ import {
 import { addPeriod, DEADLINE_ASSUMPTIONS, periodLabel } from './deadlines';
 import { buildFindings } from './findings';
 import { formatDate } from './format';
+import { certaintyOf } from './issues';
 import { CHECKED } from './merge';
 import { AppError, type MergedPage } from './types';
 import {
@@ -98,7 +99,7 @@ function quoteVariants(quote: string): QuoteVariant[] {
   ];
 }
 
-/** Usuwa z tekstu daty zapisane cyframi, żeby "31.03.2027" nie było czytane jako liczba 31,03. */
+/** Usuwa z tekstu daty zapisane cyframi, żeby "30.06.2029" nie było czytane jako liczba 30,06. */
 function withoutDates(text: string): string {
   return text.replace(/\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d{2}-\d{2}/g, ' ');
 }
@@ -438,6 +439,7 @@ export function buildAnalysis(input: BuildInput): Analysis {
       id: `r${index + 1}`,
       kind: item.kind,
       severity: item.severity,
+      certainty: certaintyOf(item.kind, item.calculation !== null),
       status: item.status,
       subject: item.subject,
       description: item.description,
