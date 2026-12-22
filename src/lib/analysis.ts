@@ -511,15 +511,22 @@ export function buildAnalysis(input: BuildInput): Analysis {
   // porównuje (długość okresu, dzień albo rok jednej z dat). Osobną pozycją zostaje dopiero
   // różnica z własną parą wartości po obu stronach (np. dwie wysokości zaliczki); liczba
   // stojąca tylko w jednym cytacie (np. procent w zdaniu z regułą) jej nie tworzy.
+  const coveredBy = (deadline: (typeof deadlineFound)[number]['item']) =>
+    new Set(
+      [deadline.startDate, deadline.statedDate].flatMap((date) => [
+        date,
+        String(Number(date.slice(0, 4))),
+        String(Number(date.slice(8))),
+      ]),
+    ).add(String(deadline.amount));
+  // Czy cytaty mają własną parę różnych wartości, której termin nie porównuje.
+  const ownPairBeside = (spots: Spot[], covered: Set<string>) =>
+    [onlyIn(spots[0].quote, spots[1].quote), onlyIn(spots[1].quote, spots[0].quote)].every((side) =>
+      side.some((fact) => !covered.has(fact)),
+    );
   const repeatsDeadline = (spots: Spot[]) =>
     deadlineFound.some(({ item, sources }) => {
-      const covered = new Set(
-        [item.startDate, item.statedDate].flatMap((date) => [
-          date,
-          String(Number(date.slice(0, 4))),
-          String(Number(date.slice(8))),
-        ]),
-      ).add(String(item.amount));
+      const covered = coveredBy(item);
       const sides = [
         onlyIn(spots[0].quote, spots[1].quote),
         onlyIn(spots[1].quote, spots[0].quote),
@@ -527,15 +534,16 @@ export function buildAnalysis(input: BuildInput): Analysis {
       return (
         spots.every((spot) => sources.some((other) => overlaps(spot, other))) &&
         sides.flat().some((fact) => covered.has(fact)) &&
-        !sides.every((side) => side.some((fact) => !covered.has(fact)))
+        !ownPairBeside(spots, covered)
       );
     });
   // Niepoparte powtórzenie terminu: model opisuje sprzeczność datą, którą wyliczony termin już
   // porównuje, ale w jego własnych cytatach tej daty nie ma (np. zamiast terminu płatności
-  // zacytował datę wystawienia). Warunki: jeden cytat leży w zdaniu z regułą terminu, opis
-  // podaje datę z tego terminu i żadnej innej, a żaden cytat jej nie zawiera. Taka pozycja nie
-  // jest dowodem drugiej niezgodności: nie liczymy jej, a w zakresie kontroli pokazujemy ją
-  // jako parę bez właściwego cytatu. Gdy opis mówi o innej dacie, pozycja zostaje.
+  // zacytował datę wystawienia albo inne zdanie o płatnościach). Warunki: jeden cytat leży w
+  // zdaniu z regułą terminu, opis podaje datę wskazaną przez dokument dla tego terminu, żadna
+  // data z opisu nie stoi w cytatach pozycji, a cytaty nie mają własnej pary różnych wartości.
+  // Taka pozycja nie jest dowodem drugiej niezgodności: nie liczymy jej, a w zakresie kontroli
+  // pokazujemy ją jako parę bez właściwego cytatu. W razie wątpliwości pozycja zostaje.
   const restatesDeadline = (item: (typeof confirmed)[number]) =>
     item.kind === 'conflict' &&
     deadlineFound.some(({ item: deadline, sources }) => {
@@ -544,8 +552,8 @@ export function buildAnalysis(input: BuildInput): Analysis {
       return (
         item.sources.some((spot) => overlaps(spot, sources[0])) &&
         named.has(deadline.statedDate) &&
-        [...named].every((date) => date === deadline.statedDate || date === deadline.startDate) &&
-        !quoted.includes(deadline.statedDate)
+        !quoted.some((date) => named.has(date)) &&
+        !ownPairBeside(item.sources, coveredBy(deadline))
       );
     });
   const restated = confirmed.filter(restatesDeadline);

@@ -1177,6 +1177,40 @@ describe('buildAnalysis: termin z reguły i termin podany datą', () => {
     expect(run([vague]).discrepancies).toHaveLength(2);
   });
 
+  it('termin powtórzony opisem z kilkoma datami i cytatem innej reguły też nie jest drugą', () => {
+    const pagesWithRules = [
+      pageWith(
+        1,
+        'Umowa zawarta 15.05.2025 r.\nZaliczka 20 procent jest płatna w terminie 10 dni od dnia zawarcia umowy.\nPozostałe faktury są płatne w terminie 10 dni od doręczenia.',
+      ),
+      pageWith(2, 'Faktura zaliczkowa.\nZaliczka 35 procent.\nTermin płatności: 30.05.2025'),
+    ];
+    const restated = {
+      kind: 'conflict' as const,
+      description:
+        'Zaliczka ma być zapłacona 10 dni od zawarcia (15.05.2025), a faktura wystawiona 17.05.2025 podaje termin 30.05.2025.',
+      sources: [
+        { page: 1, quote: 'Zaliczka 20 procent jest płatna w terminie 10 dni' },
+        { page: 1, quote: 'Pozostałe faktury są płatne w terminie 10 dni od doręczenia' },
+      ],
+    };
+    const run = (discrepancies: (typeof restated)[]) =>
+      build({ amounts: [], dates: [], deadlines: [deadline], discrepancies }, pagesWithRules);
+    expect(run([restated]).discrepancies.map((item) => item.kind)).toEqual(['deadline']);
+    // Własna para różnych wartości (dwie wysokości zaliczki) to osobna sprawa, nawet gdy opis
+    // wspomina datę terminu.
+    const share = {
+      ...restated,
+      description: 'Zaliczka 20 procent w umowie, a 35 procent na fakturze z terminem 30.05.2025.',
+      sources: [restated.sources[0], { page: 2, quote: 'Zaliczka 35 procent' }],
+    };
+    expect(
+      run([share])
+        .discrepancies.map((item) => item.kind)
+        .sort(),
+    ).toEqual(['conflict', 'deadline']);
+  });
+
   it('inna różnica w zdaniach terminu zostaje osobną pozycją', () => {
     const pagesWithShare = [
       pageWith(
