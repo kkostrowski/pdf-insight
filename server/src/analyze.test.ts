@@ -373,24 +373,125 @@ describe('analyzePages', () => {
     ]);
   });
 
-  it('długi dokument: cztery pytania na fragment plus końcowe podsumowanie', async () => {
+  it('dokument mieszczący się w jednym pytaniu: spójność na całym tekście, liczby w częściach', async () => {
+    const model = fakeModel({ description: [text], numbers: [text] });
+    const pages = [pageOf(1, 50_000), pageOf(2, 50_000), pageOf(3, 50_000)];
+    const seen: Partial<Record<Question, number[]>> = {};
+    const { result, chunks } = await analyzePages(pages, (messages, reasoning) => {
+      // Zapisujemy, ile tekstu dostało każde pytanie: całość czy jedną część.
+      const question = questionOf(messages);
+      seen[question] = [...(seen[question] ?? []), messages[1].content.length];
+      return model.ask(messages, reasoning);
+    });
+    expect(chunks).toBe(3);
+    // Opis, rozbieżności i terminy raz, o całym tekście; liczby osobno dla każdej z 3 części.
+    expect(model.callsOf('description')).toHaveLength(1);
+    expect(model.callsOf('discrepancies')).toHaveLength(1);
+    expect(model.callsOf('deadlines')).toHaveLength(1);
+    expect(model.callsOf('numbers')).toHaveLength(3);
+    expect(model.callsOf('overview')).toHaveLength(0);
+    expect(seen.discrepancies?.[0]).toBeGreaterThan(150_000);
+    expect(seen.deadlines?.[0]).toBeGreaterThan(150_000);
+    expect(seen.description?.[0]).toBeGreaterThan(150_000);
+    expect(Math.max(...(seen.numbers ?? []))).toBeLessThan(60_000);
+    expect(result.amounts).toHaveLength(3);
+    // Jedna kontrola całego dokumentu, a nie trzy kontrole fragmentów.
+    expect(result.consistency).toMatchObject({ parts: 1, pairsAnswered: 1, deadlinesAnswered: 1 });
+    expect(model.reasoning[model.asked.indexOf('description')]).toBe(true);
+  });
+
+  it('każda część liczb z innym językiem niż opis dostaje własne dopytanie', async () => {
+    const model = fakeModel({
+      description: [JSON.stringify({ ...good, language: 'en' })],
+      numbers: [
+        JSON.stringify({ ...good, language: 'en' }),
+        JSON.stringify({ ...good, language: 'pl' }),
+        JSON.stringify({ ...good, language: 'en' }),
+      ],
+    });
+    const pages = [pageOf(1, 50_000), pageOf(2, 50_000)];
+    const { result } = await analyzePages(pages, model.ask);
+    // Dwie części, z czego jedna odpowiedziała w innym języku: dwa pytania i jedno dopytanie.
+    expect(model.callsOf('numbers').sort()).toEqual([2, 2, 4]);
+    expect(result.language).toBe('en');
+    expect(result.amounts).toHaveLength(2);
+  });
+
+  it('podaje rodzaj każdego pytania, żeby serwer mógł zmierzyć jego czas', async () => {
+    const model = fakeModel({ description: [text], numbers: [text] });
+    const kinds: string[] = [];
+    await analyzePages([pageOf(1, 500)], (messages, reasoning, question) => {
+      kinds.push(question);
+      return model.ask(messages, reasoning);
+    });
+    expect(kinds.sort()).toEqual(['checks', 'deadlines', 'description', 'numbers']);
+  });
+
+  it('bardzo długi dokument: cztery pytania na fragment plus końcowe podsumowanie', async () => {
     const overview = JSON.stringify({
       ...good,
       summarySentences: ['Całość 1.', 'Całość 2.', 'Całość 3.'],
     });
     const model = fakeModel({ description: [text], numbers: [text], overview: [overview] });
-    const pages = [pageOf(1, 50_000), pageOf(2, 50_000), pageOf(3, 50_000)];
+    const pages = [1, 2, 3, 4].map((page) => pageOf(page, 50_000));
     const { result, chunks } = await analyzePages(pages, model.ask);
-    expect(chunks).toBe(3);
-    expect(model.calls).toHaveLength(13);
+    expect(chunks).toBe(4);
+    expect(model.calls).toHaveLength(17);
     expect(model.callsOf('overview')).toHaveLength(1);
     expect(result.summarySentences[0]).toBe('Całość 1.');
-    expect(result.amounts).toHaveLength(3);
-    // Każdy fragment był sprawdzany osobno, więc zakres kontroli obejmuje trzy części.
-    expect(result.consistency).toMatchObject({ parts: 3, pairsAnswered: 3, deadlinesAnswered: 3 });
+    expect(result.amounts).toHaveLength(4);
+    // Tekst nie mieści się w jednym pytaniu: każdy fragment był sprawdzany osobno, więc zakres
+    // kontroli obejmuje cztery części i wynik nie może nazwać jej pełną.
+    expect(result.consistency).toMatchObject({ parts: 4, pairsAnswered: 4, deadlinesAnswered: 4 });
     // Fragmenty opisujemy bez namysłu (liczy się czas), namysł dostaje tylko końcowe podsumowanie.
     const withReasoning = model.asked.filter((_, index) => model.reasoning[index]);
     expect(withReasoning).toEqual(['overview']);
+  });
+
+  it('pary ocenione jako zgodne oddaje jako zwykłe powiązania, poza rozbieżnościami', async () => {
+    const checks = JSON.stringify({
+      checks: [
+        {
+          subject: 'opłata za serwis w maju',
+          firstPage: 1,
+          firstQuote: 'opłata za serwis w maju to 400 zł',
+          secondPage: 3,
+          secondQuote: 'serwis w maju: 400 zł',
+          check: 'oba zapisy podają 400 zł',
+          relation: 'same',
+          description: '',
+        },
+        {
+          subject: '',
+          firstPage: 1,
+          firstQuote: 'cena 10 zł',
+          secondPage: 2,
+          secondQuote: 'cena 10 zł',
+          relation: 'same',
+        },
+        {
+          subject: 'dwie różne opłaty',
+          firstPage: 1,
+          firstQuote: 'opłata A 5 zł',
+          secondPage: 2,
+          secondQuote: 'opłata B 5 zł',
+          relation: 'different_subject',
+        },
+      ],
+    });
+    const model = fakeModel({ description: [text], numbers: [text], discrepancies: [checks] });
+    const { result } = await analyzePages([pageOf(1, 500)], model.ask);
+    expect(result.discrepancies).toEqual([]);
+    // Zostaje tylko para z nazwaną wspólną sprawą; "różne rzeczy" nie są powiązaniem.
+    expect(result.relations).toEqual([
+      {
+        subject: 'opłata za serwis w maju',
+        sources: [
+          { page: 1, quote: 'opłata za serwis w maju to 400 zł' },
+          { page: 3, quote: 'serwis w maju: 400 zł' },
+        ],
+      },
+    ]);
   });
 
   it('gdy pytanie o liczby przyjęło inny język niż opis, prosi raz o poprawienie opisów', async () => {

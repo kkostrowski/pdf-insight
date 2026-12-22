@@ -88,6 +88,12 @@ const discrepancy = z.object({
   sources: z.array(source),
 });
 
+/**
+ * Zwykłe powiązanie w postaci podanej przez model: dwa miejsca dokumentu, które mówią
+ * to samo o tej samej sprawie. To nie jest rozbieżność.
+ */
+const relation = z.object({ subject: text, sources: z.array(source) });
+
 /** Jednostki okresu w regule terminu. Dni roboczych aplikacja nie przelicza (nie zna świąt). */
 export const DEADLINE_UNITS = ['day', 'business_day', 'week', 'month', 'year'] as const;
 
@@ -252,6 +258,8 @@ export const ModelResponseSchema = z.object({
   // Rozbieżności wybrane z odpowiedzi na trzecie pytanie. Brak pola albo null oznacza,
   // że tego pytania nie udało się zadać: wtedy lista jest "niesprawdzona", a nie "pusta".
   discrepancies: z.array(discrepancy).nullable().optional(),
+  // Pary z tego samego pytania ocenione jako zgodne: ten sam zapis w dwóch miejscach.
+  relations: z.array(relation).optional(),
   // Terminy podane regułą i datą (czwarte pytanie). null: pytania nie udało się zadać.
   deadlines: z.array(DeadlineSchema).nullable().optional(),
   // Przebieg obu dodatkowych pytań: w ilu częściach dokumentu je zadano, na ile model
@@ -370,6 +378,21 @@ export const AnalysisSchema = z.object({
       }),
     )
     .default([]),
+  // Zwykłe powiązania: ten sam zapis podany w dwóch miejscach dokumentu (np. w umowie
+  // i w załączniku). To nie są rozbieżności i nie wchodzą do ich licznika. Każde ma wspólny
+  // przedmiot nazwany przez model, dwa cytaty odnalezione w dwóch różnych miejscach
+  // i wartość, która w obu cytatach jest ta sama.
+  relations: z
+    .array(
+      z.object({
+        id: z.string(),
+        subject: text,
+        sources: z.array(source).min(2),
+        // Identyfikatory kwot i dat, których cytaty leżą w tych samych miejscach dokumentu.
+        related: z.array(z.string()).default([]),
+      }),
+    )
+    .default([]),
   meta: z.object({
     schemaVersion: text,
     analyzedAt: text,
@@ -399,6 +422,24 @@ export const AnalysisSchema = z.object({
         pairsIncomplete: z.number().int().min(0).default(0),
         deadlinesCompared: z.number().int().min(0),
         rejected: z.number().int().min(0),
+      })
+      .optional(),
+    // Pomiar czasu etapów w milisekundach, bez żadnej treści dokumentu:
+    //  - read: odczyt tekstu z pliku, render: rysowanie stron (trwa równolegle z OCR),
+    //  - ocr: od wysłania pierwszej paczki stron do odebrania ostatniej odpowiedzi,
+    //  - analysis: pytania do modelu, verify: kontrola cytatów i schematu w przeglądarce,
+    //  - ocrQueue i ocrService: z serwera, najdłuższe czekanie paczki na wolne miejsce
+    //    i najdłuższa rozmowa z usługą OCR; questions: czas każdego pytania do modelu.
+    timings: z
+      .object({
+        read: z.number().min(0),
+        render: z.number().min(0),
+        ocr: z.number().min(0),
+        analysis: z.number().min(0),
+        verify: z.number().min(0),
+        ocrQueue: z.number().min(0).optional(),
+        ocrService: z.number().min(0).optional(),
+        questions: z.array(z.object({ question: z.string(), ms: z.number().min(0) })).optional(),
       })
       .optional(),
     // Ile pozycji od modelu nie weszło do wyniku i dlaczego. Powtórzenia to nie utrata danych.
@@ -482,6 +523,8 @@ export const AnalyzeResponseSchema = z.object({
   model: z.string(),
   chunks: z.number().int().min(1),
   result: ModelResponseSchema,
+  // Czas każdego pytania do modelu (rodzaj i milisekundy). Starszy serwer tego nie przysyła.
+  questions: z.array(z.object({ question: z.string(), ms: z.number().min(0) })).optional(),
 });
 
 export const ApiErrorSchema = z.object({
@@ -500,13 +543,16 @@ export type Numbers = z.infer<typeof NumbersSchema>;
 /** Wynik jednego fragmentu długiego dokumentu: jego opis i jego liczby. */
 export type ChunkResponse = z.infer<typeof ChunkDescriptionSchema> &
   Numbers &
-  Pick<ModelResponse, 'discrepancies' | 'deadlines' | 'consistency'>;
+  Pick<ModelResponse, 'discrepancies' | 'relations' | 'deadlines' | 'consistency'>;
 export type Overview = z.infer<typeof OverviewSchema>;
 export type Analysis = z.infer<typeof AnalysisSchema>;
 export type Finding = z.infer<typeof FindingSchema>;
 export type Discrepancy = Analysis['discrepancies'][number];
 /** Rozbieżność w postaci podanej przez model, przed sprawdzeniem cytatów. */
 export type ReportedDiscrepancy = z.infer<typeof discrepancy>;
+/** Powiązanie w postaci podanej przez model, przed sprawdzeniem cytatów. */
+export type ReportedRelation = z.infer<typeof relation>;
+export type Relation = Analysis['relations'][number];
 export type Deadline = z.infer<typeof DeadlineSchema>;
 export type PageSource = z.infer<typeof PageSourceSchema>;
 export type PageCheck = z.infer<typeof PageCheckSchema>;

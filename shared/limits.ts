@@ -45,6 +45,16 @@ export function hasEnoughContent(text: string): boolean {
 /** Dokument dłuższy niż ten próg jest dzielony na fragmenty (F-08). */
 export const SINGLE_CALL_CHARS = 90_000;
 
+/**
+ * Najdłuższy tekst, o który pytamy model w całości (opis, rozbieżności, terminy). To budżet
+ * kontekstu modelu wyrażony w znakach: polski tekst to mniej więcej 3 znaki na token, więc
+ * limit odpowiada ok. 60 tys. tokenów wejścia. Zmierzone na dokumencie 112 tys. znaków
+ * (60 stron); wartość powyżej tego pomiaru jest założeniem z zapasem, nie wynikiem testu.
+ * Dłuższy dokument jest analizowany fragmentami, a wynik mówi wprost, że kontrola spójności
+ * objęła tylko wnętrze fragmentów. Tekstu nigdy nie ucinamy.
+ */
+export const GLOBAL_CONTEXT_CHARS = 180_000;
+
 /** Docelowy rozmiar jednego fragmentu długiego dokumentu. */
 export const CHUNK_CHARS = 60_000;
 

@@ -96,22 +96,31 @@ async function handleAnalyze(
   if (!hasEnoughContent(pages.map((page) => page.text).join(' '))) {
     throw new HttpError(422, 'TOO_SHORT', 'W dokumencie jest za mało treści do analizy.');
   }
-  // Liczymy pytania do modelu: zwykły dokument to 4, każde ponad to ponowienie po złej odpowiedzi.
-  let calls = 0;
-  const { result, chunks } = await analyzePages(pages, (messages, reasoning) => {
-    calls++;
-    return llmProvider.completeJson(messages, reasoning, gone);
+  // Mierzymy każde pytanie do modelu: jego rodzaj i czas. Zwykły dokument to 4 pytania,
+  // każde ponad to jest ponowieniem po złej odpowiedzi albo kolejną częścią długiego tekstu.
+  const questions: Array<{ question: string; ms: number }> = [];
+  const { result, chunks } = await analyzePages(pages, async (messages, reasoning, question) => {
+    const asked = Date.now();
+    try {
+      return await llmProvider.completeJson(messages, reasoning, gone);
+    } finally {
+      questions.push({ question, ms: Date.now() - asked });
+    }
   });
   return {
-    body: { model: llmProvider.model, chunks, result },
+    body: { model: llmProvider.model, chunks, result, questions },
     info: {
       pages: pages.length,
       chars,
       chunks,
-      calls,
+      calls: questions.length,
+      // Same nazwy pytań i milisekundy, np. "description:7600 checks:4500".
+      questions: questions.map(({ question, ms }) => `${question}:${ms}`).join(' '),
       discrepancies: result.discrepancies?.length,
+      relations: result.relations?.length,
       deadlines: result.deadlines?.length,
       pairs: result.consistency?.pairs,
+      parts: result.consistency?.parts,
     },
   };
 }
