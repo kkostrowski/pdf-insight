@@ -1,4 +1,4 @@
-import type { z } from 'zod';
+import { z } from 'zod';
 import { CHUNK_CHARS, GLOBAL_CONTEXT_CHARS, SINGLE_CALL_CHARS } from '../../shared/limits';
 import {
   CheckSchema,
@@ -43,7 +43,15 @@ const NUMBERS_CONCURRENCY = 3;
 const CONSISTENCY_WAIT_MS = 15_000;
 
 /** Rodzaj pytania do modelu. Służy tylko do pomiaru czasu: nazwa trafia do dziennika serwera. */
-export type Question = 'description' | 'numbers' | 'checks' | 'deadlines' | 'language' | 'overview';
+export type Question =
+  | 'amounts'
+  | 'dates'
+  | 'description'
+  | 'numbers'
+  | 'checks'
+  | 'deadlines'
+  | 'language'
+  | 'overview';
 
 /**
  * Funkcja pytająca model; "reasoning" = czy model ma się namyślać, "question" = o co pytamy.
@@ -298,6 +306,38 @@ export function toDeadlines(items: unknown[]): Deadline[] {
 }
 
 /**
+ * Wariant próbny (przełącznik SPLIT_NUMBERS=1): zamiast jednego pytania o kwoty i daty zadaje
+ * dwa równoległe, osobno o kwoty i osobno o daty. Oba dostają ten sam pełny tekst. Krótsza
+ * odpowiedź przychodzi szybciej, a najdłuższe pytanie decyduje o czasie całej analizy.
+ * Każda odpowiedź przechodzi tę samą kontrolę kształtu co wspólna (brakująca lista jest pusta),
+ * a po błędzie formatu ponawiane jest tylko to jedno pytanie. Wynik ma kształt wspólnej odpowiedzi.
+ */
+async function splitNumbers(part: PageText[], ask: Ask) {
+  const amountsSchema = z.preprocess(
+    (v) => (typeof v === 'object' && v ? { ...v, dates: [] } : v),
+    NumbersAnswerSchema,
+  );
+  const datesSchema = z.preprocess(
+    (v) => (typeof v === 'object' && v ? { ...v, amounts: [] } : v),
+    NumbersAnswerSchema,
+  );
+  const [a, d] = await Promise.all([
+    askForJson(amountsSchema, buildNumbersMessages(part, 'amounts'), ask, false, 'amounts'),
+    askForJson(datesSchema, buildNumbersMessages(part, 'dates'), ask, false, 'dates'),
+  ]);
+  return {
+    ...a,
+    dates: d.dates,
+    language:
+      a.language && d.language && a.language !== d.language
+        ? 'mismatch'
+        : (a.language ?? d.language),
+    incompleteItems: (a.incompleteItems ?? 0) + (d.incompleteItems ?? 0),
+    aiInstructionPages: [...(a.aiInstructionPages ?? []), ...(d.aiInstructionPages ?? [])],
+  };
+}
+
+/**
  * Analizuje tekst "pages" (cały dokument albo fragment bardzo długiego) pytaniami zadanymi
  * równocześnie:
  *  - opis dokumentu: z namysłem tylko dla krótkiego dokumentu (streszczenie i lista osób
@@ -356,7 +396,9 @@ async function analyzePart<D extends { language: string; aiInstructionPages?: nu
       'description',
     ),
     mapLimit(numberParts, NUMBERS_CONCURRENCY, (part) =>
-      askForJson(NumbersAnswerSchema, buildNumbersMessages(part), ask, false, 'numbers'),
+      process.env.SPLIT_NUMBERS === '1' && numberParts.length === 1 && !fragment
+        ? splitNumbers(part, ask)
+        : askForJson(NumbersAnswerSchema, buildNumbersMessages(part), ask, false, 'numbers'),
     ),
   ]);
   // Pytanie o liczby samo ustala język dokumentu. Gdy wyszedł mu inny niż pytaniu o opis

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GLOBAL_CONTEXT_CHARS } from '../../shared/limits';
 import type { ChunkResponse, PageText } from '../../shared/schema';
 import { ModelResponseSchema } from '../../shared/schema';
@@ -540,5 +540,43 @@ describe('analyzePages', () => {
     const model = fakeModel({ description: [answer], numbers: [answer] });
     await analyzePages([pageOf(1, 500)], model.ask);
     expect(model.calls).toHaveLength(4);
+  });
+});
+
+describe('Rozdzielona ekstrakcja', () => {
+  it('wysyła ten sam dokument, ponawia tylko uszkodzoną listę i zachowuje ostrzeżenia', async () => {
+    vi.stubEnv('SPLIT_NUMBERS', '1');
+    try {
+      const calls: string[] = [];
+      const { result } = await analyzePages(
+        [
+          { page: 1, text: 'Pierwszy tekst testowy', source: 'text' },
+          { page: 2, text: 'Drugi tekst testowy', source: 'text' },
+        ],
+        async (messages, _, question) => {
+          calls.push(question);
+          if (question === 'amounts' || question === 'dates') {
+            expect(messages[1].content).toContain('Pierwszy tekst');
+            expect(messages[1].content).toContain('Drugi tekst');
+          }
+          if (question === 'amounts')
+            return calls.filter((q) => q === 'amounts').length === 1
+              ? '{}'
+              : JSON.stringify({ language: 'pl', amounts: good.amounts, aiInstructionPages: [1] });
+          if (question === 'dates')
+            return JSON.stringify({ language: 'pl', dates: good.dates, aiInstructionPages: [2] });
+          if (question === 'deadlines') return noDeadlines;
+          if (question === 'checks') return noDiscrepancies;
+          return JSON.stringify(good);
+        },
+      );
+      expect(result.amounts).toEqual(good.amounts);
+      expect(result.dates).toEqual(good.dates);
+      expect(result.aiInstructionPages).toEqual([1, 2]);
+      expect(calls.filter((q) => q === 'dates')).toHaveLength(1);
+      expect(calls.filter((q) => q === 'amounts')).toHaveLength(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

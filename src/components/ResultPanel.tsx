@@ -63,6 +63,8 @@ function seconds(ms: number): string {
 const QUESTION_LABELS: Record<string, string> = {
   description: 'opis',
   numbers: 'kwoty i daty',
+  amounts: 'kwoty',
+  dates: 'daty',
   checks: 'spójność',
   deadlines: 'terminy',
   language: 'poprawka języka',

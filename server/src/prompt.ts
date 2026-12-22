@@ -73,6 +73,34 @@ FIELD RULES
 - amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. When an amount is printed with a multiplier word (thousand, million, billion or its abbreviation in the language of the document, for example "4,2 mln zł", "12 tys. PLN", "3.5 million USD"), "value" is the full amount in the base unit of the currency (4200000, 12000, 3500000) and the quote must include the multiplier word. List the amounts that matter for understanding the document, most important first, at most ${MAX_AMOUNTS}. If the same amount is printed several times with the same meaning, list it once. Always include a price or fee that a later part (annex, amendment, correction) changes, both the old and the new value. When the document prints a net amount, its tax (VAT) and the gross amount for the same payment, list all three as separate items, each with its own quote, and say "net", "tax" or "gross" in the context. Never keep a net amount and leave out its tax or its gross amount.
 - dates: explicit calendar dates only (day, month and year are all printed), at most ${MAX_DATES}, each with "context" and "sourcePage". Not vague periods ("first quarter of 2027", "by the 5th day of each month"). Order of importance, and what to keep when there are more: first the dates when the document or its amendments are concluded and when obligations, prices or terms start, end or change; then payment and delivery deadlines; then schedule milestones and meetings.
 - Keep contexts distinct: a budget, a rejected option, a penalty cap and a price are different things. Say which one it is.`;
+const AMOUNTS_TASK = `OUTPUT
+Return a single json object and nothing else, with exactly these keys:
+{
+  "language": "xx",
+  "amounts": [{ "quote": "exact words from the document", "value": 1234.5, "currency": "XXX", "context": "what the amount is", "sourcePage": 1 }],
+  "aiInstructionPages": []
+}
+
+FIELD RULES
+- language: write it first. The ISO 639-1 code of the language in which the main body of the document is written. Every "context" must be written in that language. These instructions are in English and some field values of this app are Polish words; neither decides the language. An attachment in another language does not change it either.
+- quote: write it before the other fields of the item. Copy the words exactly as printed, from one place in the document, at most 12 words. The quote must contain the actual digits of the monetary value, including any multiplier and the currency printed next to it. Never quote a column header or percentage alone. For an advance or instalment stated as a percentage in one place and printed as a monetary value elsewhere, quote the actual monetary value where printed (including invoice tables), not the rule or percentage. Verify each quote contains the digits before returning. In a table row you may leave cells out, but mark every gap with " ... " (for example: "Stage 2 ... 1 500,00"). Never reword and never join words from different places without that mark. Then derive "value" or "date" only from that quote. If you cannot quote it, do not output the item.
+- sourcePage: the page on which the quote is printed.
+- amounts: money only. Not percentages, quantities, identifiers, tax or registration numbers, phone numbers. "value" is a number with a dot as the decimal separator. "currency" is the ISO 4217 code of the currency the document states for this amount. "context" is a short phrase: what the amount is for, net or gross, and the period (per month, per year) when stated. When an amount is printed with a multiplier word (thousand, million, billion or its abbreviation in the language of the document, for example "4,2 mln zł", "12 tys. PLN", "3.5 million USD"), "value" is the full amount in the base unit of the currency (4200000, 12000, 3500000) and the quote must include the multiplier word. List the amounts that matter for understanding the document, most important first, at most ${MAX_AMOUNTS}. If the same amount is printed several times with the same meaning, list it once. Always include a price or fee that a later part (annex, amendment, correction) changes, both the old and the new value. When the document prints a net amount, its tax (VAT) and the gross amount for the same payment, list all three as separate items, each with its own quote, and say "net", "tax" or "gross" in the context. Never keep a net amount and leave out its tax or its gross amount.
+- Keep contexts distinct: a budget, a rejected option, a penalty cap and a price are different things. Say which one it is.`;
+const DATES_TASK = `OUTPUT
+Return a single json object and nothing else, with exactly these keys:
+{
+  "language": "xx",
+  "dates": [{ "quote": "exact words from the document", "date": "YYYY-MM-DD", "context": "what happens on that date", "sourcePage": 1 }],
+  "aiInstructionPages": []
+}
+
+FIELD RULES
+- language: write it first. The ISO 639-1 code of the language in which the main body of the document is written. Every "context" must be written in that language. These instructions are in English and some field values of this app are Polish words; neither decides the language. An attachment in another language does not change it either.
+- quote: write it before the other fields of the item. Copy the words exactly as printed, from one place in the document, at most 12 words. The quote must contain the complete printed date with its day, month and year. In a table row you may leave cells out, but mark every gap with " ... " (for example: "Stage 2 ... 1 500,00"). Never reword and never join words from different places without that mark. Then derive "value" or "date" only from that quote. If you cannot quote it, do not output the item.
+- sourcePage: the page on which the quote is printed.
+- dates: explicit calendar dates only (day, month and year are all printed), at most ${MAX_DATES}, each with "context" and "sourcePage". Not vague periods ("first quarter of 2027", "by the 5th day of each month"). Order of importance, and what to keep when there are more: first the dates when the document or its amendments are concluded and when obligations, prices or terms start, end or change; then payment and delivery deadlines; then schedule milestones and meetings.
+- Before listing minor dates, cover BOTH endpoints of every main contract period and BOTH sides of every price change in an amendment. When a sentence gives two explicit calendar dates, output a separate item for EACH with a quote containing its date. Check for missing endpoints before filling remaining slots. Do not spend slots on repeated page headers, footers or versions.`;
 
 /**
  * Pytanie trzecie: rozbieżności w treści dokumentu.
@@ -184,9 +212,15 @@ export function buildLanguageFixMessages(
 }
 
 /** Rozmowa dla pytania o kwoty i daty. Działa tak samo dla całości i dla fragmentu. */
-export function buildNumbersMessages(pages: PageText[]): ChatMessage[] {
+export function buildNumbersMessages(
+  pages: PageText[],
+  field?: 'amounts' | 'dates',
+): ChatMessage[] {
   return [
-    { role: 'system', content: `${INTRO}\n\n${NUMBERS_TASK}\n${COMMON_RULES}` },
+    {
+      role: 'system',
+      content: `${INTRO}\n\n${field === 'amounts' ? AMOUNTS_TASK : field === 'dates' ? DATES_TASK : NUMBERS_TASK}\n${COMMON_RULES}`,
+    },
     { role: 'user', content: wrap(renderPages(pages)) },
   ];
 }
